@@ -1,7 +1,9 @@
+import { IS_DEV } from '@/utils/env';
+
 /**
  * 接口地址解析：
- * - 开发者工具默认走 127.0.0.1；
- * - 真机预览/调试走局域网 IP（DEV_LAN_HOST），也可用 storage 覆盖 key=`mini_api_host`。
+ * - 开发者工具默认走 127.0.0.1；真机预览/调试走局域网 IP（DEV_LAN_HOST），也可用 storage 覆盖 key=`mini_api_host`；
+ * - 发布构建优先用构建时注入的生产域名 `VITE_API_ORIGIN`（见 .env.example），不填才回退局域网 IP（供体验版联调）。
  *
  * 查看本机 IPv4：`ipconfig` 取 IPv4 地址，改 DEV_LAN_HOST。
  * 生产环境必须在微信后台配置 request 合法域名（https）。
@@ -9,6 +11,9 @@
 
 /** 局域网调试 IP，真机预览时使用；storage 优先，key=`mini_api_host` */
 export const DEV_LAN_HOST = '10.5.126.81';
+
+/** 发布构建的生产源（如 https://api.example.com）；构建时由 VITE_API_ORIGIN 注入，仅 release 生效 */
+const RELEASE_API_ORIGIN = String(import.meta.env.VITE_API_ORIGIN || '').replace(/\/+$/, '');
 
 function isWechatDevtools() {
   try {
@@ -25,10 +30,16 @@ function resolveHost() {
   } catch {
     /* storage 不可用时忽略 */
   }
+  if (!import.meta.env.DEV && RELEASE_API_ORIGIN) {
+    return RELEASE_API_ORIGIN.replace(/^https?:\/\//, '');
+  }
   return isWechatDevtools() ? '127.0.0.1' : DEV_LAN_HOST;
 }
 
 function resolveApiBase() {
+  if (!import.meta.env.DEV && RELEASE_API_ORIGIN) {
+    return `${RELEASE_API_ORIGIN}/api/v1`;
+  }
   return `http://${resolveHost()}/api/v1`;
 }
 
@@ -43,8 +54,9 @@ export function apiHost() {
   return resolveHost();
 }
 
-/** 真机调试临时把接口指到某个 IP；传空串恢复默认。 */
+/** 真机调试临时把接口指到某个 IP；传空串恢复默认。仅开发构建可用（发布构建不再暴露改写能力）。 */
 export function setApiHost(host: string) {
+  if (!IS_DEV) return;
   const cleaned = host.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim();
   if (!cleaned) {
     try {
