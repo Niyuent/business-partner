@@ -28,6 +28,12 @@
         <el-table-column prop="contactName" label="联系人" width="110" />
         <el-table-column prop="contactPhone" label="联系电话" width="130" />
         <el-table-column prop="licenseNo" label="营业执照号" min-width="180" />
+        <el-table-column label="邀请方" width="130">
+          <template #default="{ row }">
+            <span v-if="row.inviter">{{ row.inviter.name }}</span>
+            <span v-else class="page__dim">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="提交时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
@@ -293,6 +299,9 @@ onMounted(load);
 </script>
 
 <style scoped>
+.page__dim {
+  color: #94a3b8;
+}
 .page__toolbar {
   display: flex;
   justify-content: flex-end;

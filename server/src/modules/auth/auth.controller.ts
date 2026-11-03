@@ -40,7 +40,7 @@ export class AuthController {
   userLogin(@Body() dto: UserLoginDto, @Ip() ip: string) {
     // 公开登录接口限流：同 IP 每分钟最多 20 次（防爆破 / 灌水）
     this.rateLimit.check(`user-login:${ip ?? 'unknown'}`, 20, 60 * 1000);
-    return this.auth.userLogin(dto.code, ip);
+    return this.auth.userLogin(dto.code, ip, dto.inviterCode);
   }
 
   @Get('profile')

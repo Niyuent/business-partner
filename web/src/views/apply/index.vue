@@ -29,8 +29,8 @@
         <el-form-item label="详细地址" prop="address">
           <el-input v-model="form.address" maxlength="255" placeholder="选填" />
         </el-form-item>
-        <el-form-item label="营业执照号" prop="licenseNo">
-          <el-input v-model="form.licenseNo" maxlength="64" placeholder="选填" />
+        <el-form-item label="营业执照号" prop="licenseNo" required>
+          <el-input v-model="form.licenseNo" maxlength="64" placeholder="请输入营业执照号" />
         </el-form-item>
         <el-button type="primary" class="apply__submit" :loading="loading" @click="onSubmit">提交申请</el-button>
       </el-form>
@@ -76,14 +76,10 @@ const rules: FormRules = {
     },
     trigger: 'blur',
   }],
-  licenseNo: [{
-    validator: (_rule, value: string, callback) => {
-      const text = (value || '').trim();
-      if (text && (text.length < 5 || text.length > 64)) callback(new Error('营业执照号为 5 到 64 位，或留空'));
-      else callback();
-    },
-    trigger: 'blur',
-  }],
+  licenseNo: [
+    { required: true, message: '请填写营业执照号', trigger: 'blur' },
+    { min: 5, max: 64, message: '营业执照号为 5 到 64 位', trigger: 'blur' },
+  ],
 };
 
 async function onSubmit() {
@@ -92,7 +88,6 @@ async function onSubmit() {
   loading.value = true;
   try {
     const address = form.address.trim();
-    const licenseNo = form.licenseNo.trim();
     await http({
       url: '/merchants/applications',
       method: 'POST',
@@ -101,8 +96,9 @@ async function onSubmit() {
         contactName: form.contactName.trim(),
         contactPhone: form.contactPhone.trim(),
         city: form.city.trim(),
+        licenseNo: form.licenseNo.trim(),
         ...(address ? { address } : {}),
-        ...(licenseNo ? { licenseNo } : {}),
+        ...(inviteCode.value ? { inviteCode: inviteCode.value } : {}),
       },
     });
     submitted.value = true;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { onPullDownRefresh, onShow } from '@dcloudio/uni-app';
+import { onPullDownRefresh, onShareAppMessage, onShow } from '@dcloudio/uni-app';
 import NetworkBanner from '@/components/NetworkBanner.vue';
 import SlideSheet from '@/components/SlideSheet.vue';
 import { useSessionStore } from '@/stores/session';
@@ -13,6 +13,7 @@ import {
 } from '@/services/merchant';
 import { earnWithOrder } from '@/services/earn';
 import { friendlyMessage } from '@/utils/errors';
+import { applySharePath, merchantInviteCode } from '@/utils/share';
 import type { ScannedMember } from '@/utils/memberQr';
 
 const session = useSessionStore();
@@ -33,6 +34,11 @@ const selectedAlliance = ref<MerchantAllianceItem | null>(null);
 
 const payAmount = computed(() => Number(amount.value));
 const amountOk = computed(() => Number.isFinite(payAmount.value) && payAmount.value > 0);
+
+onShareAppMessage(() => ({
+  title: '邀请商家一起用小Z发积分',
+  path: applySharePath(merchantInviteCode(merchantId.value)),
+}));
 
 function sampleHint(item: MerchantAllianceItem) {
   const names = (item.sampleMerchants || []).map((m) => m.name).filter(Boolean);

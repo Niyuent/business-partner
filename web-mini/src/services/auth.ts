@@ -114,14 +114,18 @@ export async function loginAndRoute(): Promise<void> {
   const epoch = authEpoch;
   const code = await wxCode();
   if (epoch !== authEpoch) return;
+  // 会员分享带来的邀请码（share.ts 的 acceptInviteQuery 落盘）；后端只在新用户首触时记录
+  const inviterCode = String(uni.getStorageSync('mini_from_invite') || '') || undefined;
   const logged = await request<LoginResult>({
     url: '/auth/user-login',
     method: 'POST',
-    data: { code },
+    data: inviterCode ? { code, inviterCode } : { code },
     auth: false,
     redirectOn401: false,
   });
   if (epoch !== authEpoch) return;
   if (!logged?.accessToken) throw new Error('登录响应缺少 accessToken');
   await enterWithToken(logged.accessToken, epoch);
+  // 归因是一次性的：登录成功后清掉，避免同设备换账号时把新人记到旧邀请人名下
+  uni.removeStorageSync('mini_from_invite');
 }

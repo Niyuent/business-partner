@@ -58,6 +58,12 @@
         <el-table-column prop="orderCount" label="订单" width="80" align="right" />
         <el-table-column prop="couponCount" label="券" width="70" align="right" />
         <el-table-column prop="redemptionCount" label="核销" width="70" align="right" />
+        <el-table-column label="邀请人" width="140">
+          <template #default="{ row }">
+            <span v-if="row.inviterName">{{ row.inviterName }}</span>
+            <span v-else class="page__dim">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="注册时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.registeredAt) }}</template>
         </el-table-column>

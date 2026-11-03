@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { compareSync, hashSync } from 'bcryptjs';
 import { BizException, ReasonCode } from '../../common/exceptions/biz.exception';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { parseUserInviteCode } from '../../common/utils/invite-code';
 import { UpdatePasswordDto } from './dto/update-password.dto';
 import { JwtPayload } from './jwt-payload';
 import { UserJwtPayload } from './user-jwt-payload';
@@ -58,9 +59,22 @@ export class AuthService {
    *
    * 与后台登录**分离**：payload 带 `kind:'USER'`，只能访问 `/h5/**`。
    * 用户不存在则按 openid 自动创建（phone 用确定性占位，保证唯一）。
+   * inviterCode：会员分享带来的邀请码（U{userId}），仅在**新用户创建时**记录（首触归因，不覆盖）。
    */
-  async userLogin(code: string, ip?: string) {
+  async userLogin(code: string, ip?: string, inviterCode?: string) {
     const session = await this.wx.code2session(code, ip);
+
+    // 邀请人前置校验：码不存在 / 邀请人不存在都按无邀请处理。
+    // 邀请码是可选归因信息，不能因为它让登录失败；新用户 id 自增，不可能自邀请。
+    let inviterId: number | null = null;
+    const parsedInviter = parseUserInviteCode(inviterCode);
+    if (parsedInviter) {
+      const inviter = await this.prisma.user.findUnique({
+        where: { id: parsedInviter },
+        select: { id: true },
+      });
+      inviterId = inviter ? parsedInviter : null;
+    }
 
     let user = await this.prisma.user.findFirst({ where: { openid: session.openid } });
     if (!user) {
@@ -71,6 +85,7 @@ export class AuthService {
           openid: session.openid,
           unionid: session.unionid ?? null,
           registeredAt: new Date(),
+          inviterId,
         },
       });
     } else if (session.unionid && user.unionid !== session.unionid) {
@@ -81,8 +96,12 @@ export class AuthService {
       throw BizException.forbidden(ReasonCode.ACCOUNT_DISABLED, '用户已被禁用');
     }
 
-    // 开积分账户（幂等）：新用户首次登录即拥有账户，避免 H5「我的积分」因无账户而 404
-    await this.prisma.pointAccount.upsert({ where: { userId: user.id }, create: { userId: user.id }, update: {} });
+    // 开积分账户（幂等）：默认挂靠星链商盟（allianceId=1），避免 H5「我的积分」因无账户而 404
+    await this.prisma.pointAccount.upsert({
+      where: { userId_allianceId: { userId: user.id, allianceId: 1 } },
+      create: { userId: user.id, allianceId: 1 },
+      update: {},
+    });
 
     const payload: UserJwtPayload = {
       kind: 'USER',

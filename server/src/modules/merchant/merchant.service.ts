@@ -4,6 +4,7 @@ import { randomInt } from 'crypto';
 import { hashSync } from 'bcryptjs';
 import { BizException, ReasonCode } from '../../common/exceptions/biz.exception';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { parseMerchantInviteCode } from '../../common/utils/invite-code';
 import { AuditService } from '../audit-log/audit.service';
 import { JwtPayload } from '../auth/jwt-payload';
 import {
@@ -45,6 +46,18 @@ export class MerchantService {
       throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '平台未配置主体商家');
     }
 
+    // 邀请人前置校验：码格式不对 / 商家不存在都按无邀请处理，
+    // 邀请码只是归因信息，不能因为它让入驻申请失败。
+    let inviterId: number | null = null;
+    const parsedInviter = parseMerchantInviteCode(dto.inviteCode);
+    if (parsedInviter) {
+      const inviter = await this.prisma.merchant.findUnique({
+        where: { id: parsedInviter },
+        select: { id: true },
+      });
+      inviterId = inviter ? parsedInviter : null;
+    }
+
     const merchant = await this.prisma.merchant.create({
       data: {
         parentId: main.id,
@@ -60,6 +73,7 @@ export class MerchantService {
         address: dto.address,
         licenseImages: (dto.licenseImages ?? undefined) as never,
         settleContact: dto.settleContact,
+        inviterId,
         status: MerchantStatus.PENDING,
       },
     });
@@ -108,6 +122,7 @@ export class MerchantService {
           auditRemark: true,
           auditedAt: true,
           createdAt: true,
+          inviter: { select: { id: true, name: true } },
         },
       }),
       this.prisma.merchant.count({ where }),
@@ -351,6 +366,54 @@ export class MerchantService {
       return { OR: [{ id: user.merchantId }, { parentId: user.merchantId }] };
     }
     return { id: user.merchantId };
+  }
+
+  /**
+   * 商家所属联盟列表（多联盟）。
+   * 每项附带该联盟下最多 5 个其它成员店名，供扫码发分选择页展示。
+   */
+  async listAlliances(merchantId: number) {
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id: merchantId },
+      select: { id: true, name: true },
+    });
+    if (!merchant) {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, `商家 #${merchantId} 不存在`);
+    }
+
+    const memberships = await this.prisma.merchantAlliance.findMany({
+      where: { merchantId },
+      include: {
+        alliance: { select: { id: true, name: true, mainMerchantId: true } },
+      },
+      orderBy: { allianceId: 'asc' },
+    });
+
+    const result = [];
+    for (const m of memberships) {
+      const peers = await this.prisma.merchantAlliance.findMany({
+        where: { allianceId: m.allianceId, merchantId: { not: merchantId } },
+        take: 5,
+        orderBy: { role: 'asc' },
+        include: { merchant: { select: { id: true, name: true } } },
+      });
+      const peerTotal = await this.prisma.merchantAlliance.count({
+        where: { allianceId: m.allianceId, merchantId: { not: merchantId } },
+      });
+      result.push({
+        allianceId: m.allianceId,
+        name: m.alliance.name,
+        role: m.role,
+        mainMerchantId: m.alliance.mainMerchantId,
+        sampleMerchants: peers.map((p) => ({
+          merchantId: p.merchant.id,
+          name: p.merchant.name,
+          role: p.role,
+        })),
+        peerMerchantCount: peerTotal,
+      });
+    }
+    return { merchantId, merchantName: merchant.name, items: result };
   }
 
   /** 生成唯一商家编码 SUB-YYMM-XXXX */

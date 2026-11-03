@@ -50,6 +50,34 @@ export class UserService {
     };
   }
 
+  /** 商家扫会员码后看脱敏信息；不要求该用户曾在本店消费过。 */
+  async maskedInfo(id: number, user: JwtPayload) {
+    if (user.userType !== 'PLATFORM' && !user.merchantId) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '当前账号不能查看会员信息');
+    }
+    const target = await this.prisma.user.findUnique({
+      where: { id },
+      select: { id: true, nickname: true, phone: true, status: true },
+    });
+    if (!target || target.status !== UserStatus.ACTIVE) {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '会员不存在或已停用');
+    }
+    const phone = target.phone || '';
+    const maskedPhone =
+      phone.length >= 7 && !phone.startsWith('wx_')
+        ? `${phone.slice(0, 3)}****${phone.slice(-4)}`
+        : phone.startsWith('wx_')
+          ? '微信用户'
+          : phone || '未绑定手机';
+    const name =
+      target.nickname && !target.nickname.startsWith('wx_')
+        ? target.nickname
+        : maskedPhone === '微信用户'
+          ? '微信会员'
+          : maskedPhone.slice(0, 1) + '**';
+    return { name, phone: maskedPhone, userId: target.id };
+  }
+
   async list(query: QueryUsersDto, user: JwtPayload) {
     const scope = await this.scope(user);
     const page = query.page ?? 1;
@@ -88,7 +116,11 @@ export class UserService {
           registeredAt: true,
           openid: true,
           unionid: true,
-          pointAccount: { select: { balance: true, totalEarned: true, totalSpent: true } },
+          inviter: { select: { id: true, nickname: true, phone: true } },
+          pointAccounts: {
+            select: { balance: true, totalEarned: true, totalSpent: true, allianceId: true },
+            orderBy: { allianceId: 'asc' },
+          },
           _count: { select: { orders: true, couponInstances: true, redemptions: true } },
         },
       }),
@@ -96,21 +128,30 @@ export class UserService {
     ]);
 
     return {
-      list: rows.map((u) => ({
-        id: u.id,
-        phone: u.phone,
-        nickname: u.nickname,
-        avatar: u.avatar,
-        status: u.status,
-        registeredAt: u.registeredAt,
-        bound: !!u.openid, // 是否已绑定微信（C 端登录过）
-        balance: u.pointAccount?.balance ?? 0,
-        totalEarned: u.pointAccount?.totalEarned ?? 0,
-        totalSpent: u.pointAccount?.totalSpent ?? 0,
-        orderCount: u._count.orders,
-        couponCount: u._count.couponInstances,
-        redemptionCount: u._count.redemptions,
-      })),
+      list: rows.map((u) => {
+        const primary = u.pointAccounts[0];
+        const balance = u.pointAccounts.reduce((s, a) => s + a.balance, 0);
+        const totalEarned = u.pointAccounts.reduce((s, a) => s + a.totalEarned, 0);
+        const totalSpent = u.pointAccounts.reduce((s, a) => s + a.totalSpent, 0);
+        return {
+          id: u.id,
+          phone: u.phone,
+          nickname: u.nickname,
+          avatar: u.avatar,
+          status: u.status,
+          registeredAt: u.registeredAt,
+          bound: !!u.openid, // 是否已绑定微信（C 端登录过）
+          balance,
+          totalEarned,
+          totalSpent,
+          primaryAllianceId: primary?.allianceId ?? null,
+          inviterId: u.inviter?.id ?? null,
+          inviterName: u.inviter?.nickname || u.inviter?.phone || null,
+          orderCount: u._count.orders,
+          couponCount: u._count.couponInstances,
+          redemptionCount: u._count.redemptions,
+        };
+      }),
       total,
       page,
       pageSize,
@@ -141,9 +182,10 @@ export class UserService {
         where: { id },
         select: { id: true, phone: true, nickname: true, avatar: true, status: true, openid: true, unionid: true, registeredAt: true, createdAt: true },
       }),
-      this.prisma.pointAccount.findUnique({
+      this.prisma.pointAccount.findMany({
         where: { userId: id },
-        select: { balance: true, totalEarned: true, totalSpent: true },
+        orderBy: { allianceId: 'asc' },
+        select: { balance: true, totalEarned: true, totalSpent: true, allianceId: true },
       }),
       this.prisma.order.findMany({
         where: orderWhere,
@@ -175,9 +217,17 @@ export class UserService {
       ? await this.prisma.merchant.findMany({ where: { id: { in: sourceIds } }, select: { id: true, name: true, type: true } })
       : [];
 
+    const accounts = account;
+    const aggregated = {
+      balance: accounts.reduce((s, a) => s + a.balance, 0),
+      totalEarned: accounts.reduce((s, a) => s + a.totalEarned, 0),
+      totalSpent: accounts.reduce((s, a) => s + a.totalSpent, 0),
+      byAlliance: accounts,
+    };
+
     return {
       profile,
-      account: account ?? { balance: 0, totalEarned: 0, totalSpent: 0 },
+      account: aggregated,
       coupons,
       orders,
       redemptions,

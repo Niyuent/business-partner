@@ -4,9 +4,10 @@
 //
 // 约定：
 // 1. 主键使用自增 Int（无符号），避免 BigInt 在 JSON 序列化上的坑；
-// 2. point_rules.merchantId = 0 表示「平台级默认规则」；
+// 2. point_rules：allianceId + merchantId=0 表示「该联盟默认规则」；
 // 3. 券码绑定为单向：仅 coupon_codes.instanceId 指向实例，coupon_instances.code 为冗余只读展示字段；
-// 4. 关键业务约束同时落库（唯一索引）与 Service 层（明确原因码）。
+// 4. 关键业务约束同时落库（唯一索引）与 Service 层（明确原因码）；
+// 5. 多联盟：积分池 / 券模板按 allianceId 隔离；商家角色见 merchant_alliances。
 
 generator client {
   provider = "prisma-client-js"
@@ -25,8 +26,14 @@ enum UserStatus {
 }
 
 enum MerchantType {
-  MAIN // 1 主体商家（平台方）
+  MAIN // 1 主体商家（平台方）—— 多联盟后以 MerchantAlliance.role 为准；本字段过渡期保留
   SUB  // 2 附属商家（入驻门店）
+}
+
+/// 商家在某联盟内的角色（多联盟：同一商家可在 A 当 MAIN、在 B 当 SUB）
+enum AllianceRole {
+  MAIN
+  SUB
 }
 
 enum MerchantStatus {
@@ -179,6 +186,7 @@ enum ReceiverType {
   MERCHANT
   STORE
   USER
+  PLATFORM
 }
 
 enum NotificationType {
@@ -187,6 +195,7 @@ enum NotificationType {
   AUTH_CHANGE
   ABNORMAL_ORDER
   SETTLEMENT
+  AI_PLATFORM_ALERT
 }
 
 enum NotifyLevel {
@@ -221,26 +230,71 @@ model User {
   openid       String?    @db.VarChar(64)
   unionid      String?    @db.VarChar(64)
   status       UserStatus @default(ACTIVE)
+  /// 邀请人（C 端拉新归因）：会员分享带来的新用户，首触记录，不覆盖
+  inviterId    Int?       @db.UnsignedInt
   registeredAt DateTime   @default(now())
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 
-  pointAccount     PointAccount?
+  pointAccounts    PointAccount[]
   couponInstances  CouponInstance[]
   orders           Order[]
   redemptions      RedemptionRecord[]
   pointTxns        PointTransaction[]
   exchanges        ExchangeRecord[]
+  inviter          User?  @relation("UserInviter", fields: [inviterId], references: [id])
+  invitedUsers     User[] @relation("UserInviter")
 
   @@index([status])
   @@map("users")
+}
+
+// ---------------------------------------------------------------- 联盟（多租户）
+
+/// 联盟：一组商家的积分/券隔离边界。盟主 = mainMerchantId。
+model Alliance {
+  id             Int      @id @default(autoincrement()) @db.UnsignedInt
+  name           String   @db.VarChar(100)
+  /// 盟主商家（该联盟的 MAIN）；允许同一商家担任多个联盟的盟主
+  mainMerchantId Int      @db.UnsignedInt
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  mainMerchant Merchant            @relation("AllianceMain", fields: [mainMerchantId], references: [id])
+  memberships  MerchantAlliance[]
+  pointAccounts PointAccount[]
+  pointTxns    PointTransaction[]
+  coupons      CouponTemplate[]
+  pointRules   PointRule[]
+
+  @@index([mainMerchantId])
+  @@map("alliances")
+}
+
+/// 商家 ↔ 联盟 多对多关系。替代「一个商家只能有一个 type」的旧模型。
+model MerchantAlliance {
+  id         Int          @id @default(autoincrement()) @db.UnsignedInt
+  merchantId Int          @db.UnsignedInt
+  allianceId Int          @db.UnsignedInt
+  role       AllianceRole
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  merchant Merchant @relation(fields: [merchantId], references: [id])
+  alliance Alliance @relation(fields: [allianceId], references: [id])
+
+  @@unique([merchantId, allianceId])
+  @@index([allianceId, role])
+  @@map("merchant_alliances")
 }
 
 // ---------------------------------------------------------------- 商家 / 门店
 
 model Merchant {
   id            Int             @id @default(autoincrement()) @db.UnsignedInt
+  /// @deprecated 多联盟后以 MerchantAlliance 为准；迁移期保留兼容旧代码
   parentId      Int?            @db.UnsignedInt // 附属商家指向主体；主体为 null
+  /// @deprecated 多联盟后以 MerchantAlliance.role 为准；迁移期保留
   type          MerchantType
   name          String          @db.VarChar(100)
   code          String          @unique @db.VarChar(32)
@@ -255,6 +309,8 @@ model Merchant {
   // 线下结算联系人（仅记录，系统不参与资金结算）
   settleContact String?         @db.VarChar(255)
   status        MerchantStatus  @default(PENDING)
+  /// 邀请人商家（入驻归因）：附属商家由哪个主体商家邀请入驻，审核通过后保留
+  inviterId     Int?            @db.UnsignedInt
   auditRemark   String?         @db.VarChar(255)
   auditorId     Int?            @db.UnsignedInt
   auditedAt     DateTime?
@@ -263,6 +319,8 @@ model Merchant {
 
   parent       Merchant?  @relation("MerchantTree", fields: [parentId], references: [id])
   children     Merchant[] @relation("MerchantTree")
+  inviter      Merchant?  @relation("MerchantInviter", fields: [inviterId], references: [id])
+  invitedMerchants Merchant[] @relation("MerchantInviter")
   stores       Store[]
   adminUsers   AdminUser[]
   coupons      CouponTemplate[]       @relation("CouponOwner")
@@ -272,6 +330,8 @@ model Merchant {
   purchaseAsMain PurchaseRecord[]     @relation("PurchaseMain")
   purchaseAsSub  PurchaseRecord[]     @relation("PurchaseSub")
   settlementReports SettlementReport[]
+  alliancesAsMain Alliance[]          @relation("AllianceMain")
+  allianceMemberships MerchantAlliance[]
 
   @@index([parentId, status])
   @@index([type, status])
@@ -426,7 +486,9 @@ model MerchantAuthorizationTemplate {
 
 model CouponTemplate {
   id                Int                  @id @default(autoincrement()) @db.UnsignedInt
-  // H1：创建者必须是 type=MAIN 的主体商家
+  /// 所属联盟（券与积分池同联盟隔离）
+  allianceId        Int                  @db.UnsignedInt
+  // H1：创建者必须是该联盟内 role=MAIN 的主体商家
   creatorMerchantId Int                  @db.UnsignedInt
   ownerMerchantId   Int                  @db.UnsignedInt
   ownerType         CouponOwnerType      @default(MAIN_COUPON)
@@ -445,13 +507,20 @@ model CouponTemplate {
   validEnd          DateTime?
   validDays         Int                  @default(30)
   applyScope        ApplyScope           @default(ALL_STORES)
+  /// 每人限领（limit_per_user）：0=不限；与 ADV claimLimitMode 同步
   perUserLimit      Int                  @default(1)
+  /// 核销时是否要求订单实付金额 > 面值（商家自选开关）
+  requireGreaterThanFace Boolean         @default(false)
+  /// 高级营销范围 JSON：claimLimitMode / productScope / productIds / issueDeadline*
+  applicableScope   Json?
   status            CouponTemplateStatus @default(DRAFT)
   description       String?              @db.VarChar(500)
-  rules             String?              @db.VarChar(500)
+  /// 商家可读规则备注（ADV 块创建/更新时已剥离并落到独立列）
+  rules             String?              @db.Text
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 
+  alliance        Alliance                        @relation(fields: [allianceId], references: [id])
   creatorMerchant Merchant                        @relation("CouponCreator", fields: [creatorMerchantId], references: [id])
   ownerMerchant   Merchant                        @relation("CouponOwner", fields: [ownerMerchantId], references: [id])
   stores          CouponTemplateStore[]
@@ -463,6 +532,7 @@ model CouponTemplate {
   redemptions     RedemptionRecord[]
   exchanges       ExchangeRecord[]
 
+  @@index([allianceId, status])
   @@index([creatorMerchantId, status])
   @@index([ownerMerchantId, ownerType])
   @@map("coupon_templates")
@@ -559,7 +629,9 @@ model CouponInstance {
 
 model PointAccount {
   id           Int      @id @default(autoincrement()) @db.UnsignedInt
-  userId       Int      @unique @db.UnsignedInt
+  userId       Int      @db.UnsignedInt
+  /// 积分池按联盟隔离：同一用户在不同联盟各有一个账户
+  allianceId   Int      @db.UnsignedInt
   balance      Int      @default(0)
   totalEarned  Int      @default(0)
   totalSpent   Int      @default(0)
@@ -567,9 +639,12 @@ model PointAccount {
   version      Int      @default(0) // 乐观锁
   updatedAt    DateTime @updatedAt
 
-  user        User               @relation(fields: [userId], references: [id])
+  user         User               @relation(fields: [userId], references: [id])
+  alliance     Alliance           @relation(fields: [allianceId], references: [id])
   transactions PointTransaction[]
 
+  @@unique([userId, allianceId])
+  @@index([allianceId])
   @@map("point_accounts")
 }
 
@@ -577,6 +652,8 @@ model PointTransaction {
   id                       Int           @id @default(autoincrement()) @db.UnsignedInt
   userId                   Int           @db.UnsignedInt
   accountId                Int           @db.UnsignedInt
+  /// 与账户同联盟；冗余便于按联盟查流水，不跨池
+  allianceId               Int           @db.UnsignedInt
   type                     PointTxnType
   amount                   Int // 带符号：获取为正，消耗/过期为负
   remainingAmount          Int           @default(0) // 批次剩余（FIFO 扣减对象）
@@ -586,7 +663,10 @@ model PointTransaction {
   relatedCouponInstanceId  Int?          @db.UnsignedInt
   sourceTransactionId      Int?          @db.UnsignedInt // 幂等键用：仅 EXPIRE 指回被清零的 EARN 批次
   originBatchId            Int?          @db.UnsignedInt // S4 收口：SPEND/REFUND 指回原 EARN 批次
+  /// 发分商家（source_merchant）；兑换消耗等场景可为空
   merchantId               Int?          @db.UnsignedInt
+  /// 发分商家在该联盟的角色（MAIN/SUB）；兑换/过期等非发分流水为空
+  sourceRole               AllianceRole?
   storeId                  Int?          @db.UnsignedInt
   operatorId               Int?          @db.UnsignedInt
   remark                   String?       @db.VarChar(255)
@@ -594,9 +674,11 @@ model PointTransaction {
 
   user     User            @relation(fields: [userId], references: [id])
   account  PointAccount    @relation(fields: [accountId], references: [id])
+  alliance Alliance        @relation(fields: [allianceId], references: [id])
   couponInstance CouponInstance? @relation(fields: [relatedCouponInstanceId], references: [id])
 
-  @@index([userId, type, createdAt])
+  @@index([userId, allianceId, type, createdAt])
+  @@index([allianceId, createdAt])
   @@index([merchantId, storeId, createdAt])
   @@index([createdAt])
   @@index([expireAt, remainingAmount])
@@ -642,7 +724,9 @@ model ExchangeRecord {
 
 model PointRule {
   id                Int        @id @default(autoincrement()) @db.UnsignedInt
-  // 0 = 平台级默认规则
+  /// 所属联盟；不同联盟可配置不同比例
+  allianceId        Int        @db.UnsignedInt
+  // 0 = 该联盟下的默认规则（非某商家专属）
   merchantId        Int        @default(0) @db.UnsignedInt
   earnRatio         Decimal    @default(1) @db.Decimal(8, 2) // 每消费 1 元获得积分
   minAmount         Decimal    @default(0) @db.Decimal(12, 2)
@@ -653,7 +737,10 @@ model PointRule {
   createdAt         DateTime   @default(now())
   updatedAt         DateTime   @updatedAt
 
-  @@unique([merchantId, status])
+  alliance Alliance @relation(fields: [allianceId], references: [id])
+
+  @@unique([allianceId, merchantId, status])
+  @@index([allianceId, status])
   @@map("point_rules")
 }
 
@@ -822,21 +909,27 @@ model NotificationRead {
   @@map("notification_reads")
 }
 
-/// AI 调用记录（经营日报 / Laya / DeepSeek）。只记请求摘要与成败，不记密钥。
+/// AI 调用记录（经营日报 / Laya / DeepSeek / chat）。只记请求摘要与成败，不记密钥。
 model AiCallLog {
   id           Int      @id @default(autoincrement()) @db.UnsignedInt
-  provider     String   @db.VarChar(20) // laya | deepseek
-  purpose      String   @db.VarChar(40) // daily-status | daily-copy
+  provider     String   @db.VarChar(20) // laya | deepseek | chat
+  purpose      String   @db.VarChar(40) // daily-status | daily-copy | intent
   merchantId   Int?     @db.UnsignedInt
   ok           Boolean
   latencyMs    Int      @db.UnsignedInt
   error        String?  @db.VarChar(255)
   requestJson  Json?
   responseJson Json?
+  sessionId    String?  @db.VarChar(64)
+  intent       String?  @db.VarChar(40)
+  toolCalls    Json?
+  tokenIn      Int?     @db.UnsignedInt
+  tokenOut     Int?     @db.UnsignedInt
   createdAt    DateTime @default(now())
 
   @@index([provider, createdAt])
   @@index([merchantId, createdAt])
+  @@index([sessionId, createdAt])
   @@map("ai_call_logs")
 }
 
