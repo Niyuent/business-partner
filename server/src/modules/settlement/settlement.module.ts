@@ -14,5 +14,7 @@ import { SettlementService } from './settlement.service';
   imports: [AuditLogModule],
   controllers: [SettlementController],
   providers: [SettlementService, SettlementCronService],
+  // 供 AI 结算助手复用：detail() 内已含可见性校验，避免两处各写一套权限判断
+  exports: [SettlementService],
 })
 export class SettlementModule {}

@@ -48,7 +48,13 @@ export class SettlementController {
     return this.settlements.detail(id, user);
   }
 
+  /**
+   * 微信小程序 wx.request 不支持 PATCH（平台白名单里没有 PATCH），
+   * 所以同一个 handler 同时挂在 PATCH 与 POST 上：Web 端用 PATCH，小程序用 POST。
+   * 两边的权限、校验、审计完全一致，不存在绕过。
+   */
   @Patch(':id/confirm')
+  @Post(':id/confirm')
   @Permissions('settlement:confirm')
   @ApiOperation({ summary: '确认或提异议（GENERATED → CONFIRMED/DISPUTED）' })
   confirm(@Param('id', ParseIntPipe) id: number, @Body() dto: ConfirmSettlementDto, @CurrentUser() user: JwtPayload) {

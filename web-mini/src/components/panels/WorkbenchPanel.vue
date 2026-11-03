@@ -153,6 +153,10 @@ function goIssue() {
   uni.navigateTo({ url: '/pages/merchant/issue/index' });
 }
 
+function goSettlement() {
+  uni.navigateTo({ url: '/pages/merchant/settlement/index' });
+}
+
 function previewApply() {
   uni.navigateTo({ url: `/pages/apply/index?invite=${inviteCode.value}` });
 }
@@ -292,6 +296,16 @@ watch(
         </view>
       </view>
 
+      <view class="settle-entry" hover-class="settle-entry--press" @tap="goSettlement">
+        <view class="settle-entry__glow" />
+        <view class="settle-entry__l">
+          <view class="settle-entry__t">智能结算</view>
+          <view class="settle-entry__d">对账账单 · 核销明细 · 确认与异议</view>
+        </view>
+        <view class="settle-entry__badge">AI</view>
+        <text class="settle-entry__arrow">›</text>
+      </view>
+
       <view class="section">
         <view class="section__title">经营待办</view>
       </view>
@@ -428,6 +442,36 @@ watch(
 .section__title { font-size: 32rpx; font-weight: 700; color: #0e1f26; }
 .more { color: #8a9aa3; font-size: 24rpx; }
 .quick { display: flex; gap: 12rpx; }
+
+/* 结算入口：深色渐变卡，与结算页首屏同一套视觉语言 */
+.settle-entry {
+  position: relative; overflow: hidden;
+  display: flex; align-items: center; gap: 14rpx;
+  margin-top: 20rpx; padding: 26rpx 28rpx;
+  border-radius: 32rpx;
+  background: linear-gradient(135deg, #07262f 0%, #0a2338 55%, #0d2f4a 100%);
+  box-shadow: 0 16rpx 40rpx rgba(9, 48, 58, 0.22);
+}
+.settle-entry--press { opacity: 0.92; }
+.settle-entry__glow {
+  position: absolute; right: -70rpx; top: -90rpx;
+  width: 250rpx; height: 250rpx; border-radius: 50%;
+  background: radial-gradient(circle, rgba(0, 214, 178, 0.35) 0%, rgba(0, 214, 178, 0) 70%);
+}
+.settle-entry__l { position: relative; z-index: 2; flex: 1; min-width: 0; }
+.settle-entry__t { font-size: 28rpx; font-weight: 800; color: #ffffff; }
+.settle-entry__d { margin-top: 6rpx; font-size: 20rpx; color: rgba(255, 255, 255, 0.55); }
+.settle-entry__badge {
+  position: relative; z-index: 2;
+  font-size: 19rpx; font-weight: 800; letter-spacing: 1rpx;
+  color: #06232b;
+  background: linear-gradient(135deg, #00d6b2, #19a7f8);
+  padding: 6rpx 16rpx; border-radius: 999rpx;
+}
+.settle-entry__arrow {
+  position: relative; z-index: 2;
+  font-size: 34rpx; color: rgba(255, 255, 255, 0.42); font-weight: 300;
+}
 .q-item {
   flex: 1; background: #fff; border-radius: 32rpx; padding: 20rpx 8rpx;
   display: flex; flex-direction: column; align-items: center; gap: 12rpx;

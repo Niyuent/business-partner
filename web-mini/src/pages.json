@@ -65,7 +65,27 @@
         { "path": "mine/index", "style": { "navigationBarTitleText": "我的" } },
         { "path": "staff/index", "style": { "navigationBarTitleText": "店员与权限", "enableShareAppMessage": true } },
         { "path": "marketing/index", "style": { "navigationBarTitleText": "营销与卡券", "enableShareAppMessage": true, "enablePullDownRefresh": true, "backgroundTextStyle": "dark" } },
-        { "path": "issue/index", "style": { "navigationBarTitleText": "发放代金券" } }
+        { "path": "issue/index", "style": { "navigationBarTitleText": "发放代金券" } },
+        {
+          "path": "settlement/index",
+          "style": {
+            "navigationBarTitleText": "智能结算",
+            "navigationBarBackgroundColor": "#07262f",
+            "navigationBarTextStyle": "white",
+            "backgroundColor": "#f3f7f8",
+            "enablePullDownRefresh": true,
+            "backgroundTextStyle": "dark"
+          }
+        },
+        {
+          "path": "settlement/detail",
+          "style": {
+            "navigationBarTitleText": "账单详情",
+            "navigationBarBackgroundColor": "#07262f",
+            "navigationBarTextStyle": "white",
+            "backgroundColor": "#f3f7f8"
+          }
+        }
       ]
     }
   ],
