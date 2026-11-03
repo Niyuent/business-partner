@@ -1,4 +1,5 @@
 import { request } from '@/utils/request';
+import { parseScannedMember, type ScannedMember } from '@/utils/memberQr';
 
 export interface WorkbenchData {
   greeting: string;
@@ -7,7 +8,66 @@ export interface WorkbenchData {
   storeId: number | null;
   merchantId: number;
   merchantName: string;
+  merchantType?: 'MAIN' | 'SUB';
   today: { redemptions: number; pointsIssued: number };
+}
+
+export interface IssueMerchantOption {
+  id: number;
+  name: string;
+  role: 'MAIN' | 'SUB';
+}
+
+export interface IssueOptions {
+  merchantType: 'MAIN' | 'SUB';
+  merchantId: number;
+  merchantName: string;
+  onlyMainCoupons: boolean;
+  /** 主体或已授权附属可快速新建券 */
+  canQuickCreate?: boolean;
+  merchants: IssueMerchantOption[];
+}
+
+export function quickIssueCoupon(body: {
+  name?: string;
+  /** VOUCHER=金额减免；ITEM=到店兑换物品 */
+  benefitType?: 'VOUCHER' | 'ITEM';
+  itemName?: string;
+  faceValue?: number;
+  thresholdAmount?: number;
+  validDays: number;
+  totalStock: number;
+  targetMerchantIds?: number[];
+  audience?: 'USER' | 'MERCHANT_VISITORS';
+  userId?: number;
+  phone?: string;
+  quantity?: number;
+  allMerchants?: boolean;
+}) {
+  return request<{
+    templateId: number;
+    name: string;
+    benefitType?: 'VOUCHER' | 'ITEM';
+    itemName?: string | null;
+    faceValue: number;
+    thresholdAmount: number;
+    validDays: number;
+    totalStock: number;
+    status: string;
+    issued: boolean;
+    message: string;
+    issueError?: string;
+    issue?: unknown;
+  }>({
+    url: '/coupons/quick-issue',
+    method: 'POST',
+    data: body,
+    redirectOn401: false,
+  });
+}
+
+export function fetchIssueOptions() {
+  return request<IssueOptions>({ url: '/mini/issue-options', redirectOn401: false });
 }
 
 export interface FinanceCheckup {
@@ -24,8 +84,71 @@ export interface CouponPreview {
   thresholdAmount: number;
 }
 
+export interface MemberDeskCoupon {
+  id: number;
+  code: string | null;
+  expireAt: string;
+  templateId: number;
+  name: string;
+  faceValue: number;
+  thresholdAmount: number;
+}
+
+export interface MemberDeskTemplate {
+  id: number;
+  name: string;
+  faceValue: number;
+  thresholdAmount: number;
+  pointsCost: number;
+  remainingStock: number;
+}
+
+export interface MemberDesk {
+  member: { userId: number; name: string; phone: string };
+  storeId: number | null;
+  storeName: string;
+  merchantId: number;
+  pointsAvailable: number;
+  coupons: MemberDeskCoupon[];
+  exchangeTemplates: MemberDeskTemplate[];
+}
+
 export function fetchWorkbench() {
   return request<WorkbenchData>({ url: '/mini/workbench' });
+}
+
+/** 扫会员码后的收银台。优先传票据（5 分钟有效）；userId 仅兼容旧版永久码。 */
+export function fetchMemberDesk(target: ScannedMember) {
+  const query = target.ticket
+    ? `ticket=${encodeURIComponent(target.ticket)}`
+    : `userId=${target.userId}`;
+  return request<MemberDesk>({
+    url: `/mini/member-desk?${query}`,
+    redirectOn401: false,
+  });
+}
+
+/** 把扫码原文解析成会员标识；不是会员码返回 null。 */
+export function toScannedMember(raw: string): ScannedMember | null {
+  return parseScannedMember(raw);
+}
+
+export function exchangeForMember(body: {
+  userId: number;
+  allianceId: number;
+  templateId: number;
+  requestId: string;
+}) {
+  return request<{
+    code?: string | null;
+    couponInstanceId?: number;
+    pointsCost?: number;
+  }>({
+    url: '/points/exchange',
+    method: 'POST',
+    data: { ...body, channel: 'WEB' },
+    redirectOn401: false,
+  });
 }
 
 export function fetchFinance() {
@@ -105,15 +228,53 @@ export function createConsumeOrder(body: {
   });
 }
 
-export function earnPoints(body: { userId: number; amount: number; orderId: number; storeId?: number | null }) {
-  return request<{ earned: boolean; points: number; reasonCode?: string }>({
+export interface MerchantAllianceItem {
+  allianceId: number;
+  name: string;
+  role: 'MAIN' | 'SUB';
+  mainMerchantId: number;
+  sampleMerchants: { merchantId: number; name: string; role: 'MAIN' | 'SUB' }[];
+  peerMerchantCount: number;
+}
+
+export function fetchMerchantAlliances(merchantId: number) {
+  return request<{
+    merchantId: number;
+    merchantName: string;
+    items: MerchantAllianceItem[];
+  }>({
+    url: `/merchants/${merchantId}/alliances`,
+    redirectOn401: false,
+  });
+}
+
+export function earnPoints(body: {
+  userId: number;
+  amount: number;
+  allianceId: number;
+  orderId?: number;
+  requestId?: string;
+  storeId?: number | null;
+}) {
+  return request<{
+    earned: boolean;
+    points: number;
+    allianceId?: number;
+    allianceName?: string;
+    sourceRole?: string;
+    reasonCode?: string;
+    message?: string;
+  }>({
     url: '/points/earn',
     method: 'POST',
     data: {
       userId: body.userId,
       amount: body.amount,
-      orderId: body.orderId,
+      allianceId: body.allianceId,
+      ...(body.orderId ? { orderId: body.orderId } : {}),
+      ...(body.requestId ? { requestId: body.requestId } : {}),
       storeId: body.storeId ?? undefined,
+      remark: '扫码录单送积分',
     },
     redirectOn401: false,
   });

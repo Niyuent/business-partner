@@ -1,21 +1,25 @@
 {
-  "name": "商盟",
-  "appid": "",
-  "description": "商盟会员与商家小程序",
+  "name": "小Z随身版",
+  "appid": "wx7052fab674b8b50f",
+  "description": "小Z经营助手 · 会员码与商家核销小程序",
   "versionName": "0.1.0",
   "versionCode": "100",
   "transformPx": false,
   "mp-weixin": {
-    "appid": "",
+    "appid": "wx7052fab674b8b50f",
     "setting": {
       "urlCheck": false,
       "es6": true,
-      "minified": true
+      "minified": true,
+      "lazyCodeLoading": "requiredComponents"
     },
-    "usingComponents": true
+    "usingComponents": true,
+    "optimization": {
+      "subPackages": true
+    }
   },
   "h5": {
-    "title": "商盟",
+    "title": "小Z随身版",
     "router": {
       "mode": "hash"
     }
