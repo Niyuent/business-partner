@@ -230,17 +230,42 @@ onShow(() => {
 </script>
 
 <template>
-  <view class="page">
+  <view class="pm-page pm-page--plain">
     <network-banner />
-    <view v-if="loading" class="skel" />
-    <template v-else>
-      <view class="hero">
-        <text class="hero__title">扫码录单</text>
-        <text class="hero__sub">扫描顾客「我的会员码」后录入消费金额并发放积分</text>
+
+    <view class="pm-hero pm-hero--short">
+      <view class="pm-hero__glow" />
+      <view class="pm-hero__glow2" />
+      <view class="pm-hero__inner">
+        <text class="pm-hero__title">扫码录单</text>
+        <text class="pm-hero__cap hero-cap">扫描顾客「我的会员码」，录入消费金额并发放积分</text>
       </view>
-      <button class="scan" hover-class="press" @tap="scan">扫一扫会员码</button>
-      <view v-if="errorText && !sheetOpen" class="fail">{{ errorText }}</view>
-    </template>
+    </view>
+
+    <view class="pm-body">
+      <view v-if="loading" class="pm-card">
+        <view class="pm-skel" style="height: 300rpx" />
+      </view>
+      <template v-else>
+        <view class="pm-card scan-card">
+          <view class="scan-ico">
+            <view class="scan-ico__box" />
+          </view>
+          <text class="scan-t">扫一扫会员码</text>
+          <text class="scan-d">顾客在「会员码」页亮码，扫完即可录单</text>
+          <view class="pm-btn pm-btn--primary scan-go" hover-class="press" @tap="scan">开始扫码</view>
+        </view>
+
+        <view v-if="errorText && !sheetOpen" class="pm-card fail">
+          <text class="fail__t">{{ errorText }}</text>
+        </view>
+
+        <view class="pm-card tips">
+          <text class="tips__t">积分怎么算</text>
+          <text class="tips__d">积分 = 消费金额 × 联盟积分比例，由后端规则引擎计算，不需要店员换算。</text>
+        </view>
+      </template>
+    </view>
 
     <slide-sheet :visible="sheetOpen && !allianceOpen" @close="closeSheet">
       <view class="sheet">
@@ -386,4 +411,27 @@ onShow(() => {
   font-size: 24rpx;
   line-height: 1.4;
 }
+
+/* ---------- 新首屏 ---------- */
+.hero-cap { display: block; margin-top: 12rpx; line-height: 1.5; }
+
+.scan-card { display: flex; flex-direction: column; align-items: center; padding: 44rpx 32rpx 36rpx; }
+.scan-ico {
+  width: 152rpx; height: 152rpx; border-radius: 44rpx;
+  background: #e8fbf7; border: 1rpx solid #c7f5eb;
+  display: flex; align-items: center; justify-content: center;
+}
+.scan-ico__box {
+  width: 72rpx; height: 72rpx; border-radius: 12rpx;
+  border: 6rpx solid #00b8a0;
+  position: relative;
+}
+.scan-t { margin-top: 28rpx; font-size: 32rpx; font-weight: 700; color: #0e1f26; }
+.scan-d { margin-top: 10rpx; font-size: 22rpx; color: #8a9aa3; text-align: center; line-height: 1.5; }
+.scan-go { width: 100%; margin-top: 32rpx; }
+
+.tips { margin-top: 20rpx; }
+.tips__t { display: block; font-size: 24rpx; font-weight: 700; color: #33454f; }
+.tips__d { display: block; margin-top: 8rpx; font-size: 22rpx; color: #8a9aa3; line-height: 1.6; }
+.fail__t { font-size: 26rpx; color: #c0342f; line-height: 1.55; }
 </style>

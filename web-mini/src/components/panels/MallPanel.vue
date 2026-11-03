@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import EmptyState from '@/components/EmptyState.vue';
-import Skeleton from '@/components/Skeleton.vue';
 import { useSessionStore } from '@/stores/session';
 import {
   exchangeCoupon,
@@ -44,6 +42,8 @@ const currentAccount = computed(
 const currentBalance = computed(
   () => currentAccount.value?.available ?? currentAccount.value?.balance ?? balance.value,
 );
+/** 当前积分真正换得起的件数，比写「共 N 件」有用：一眼知道能换几个。 */
+const affordable = computed(() => list.value.filter((item) => currentBalance.value >= item.cost).length);
 
 function hydrate() {
   list.value = mall.rows.slice();
@@ -204,35 +204,46 @@ watch(
 </script>
 
 <template>
-  <view class="page">
-    <view class="nav">
-      <text class="nav__title">积分商城</text>
+  <view class="pm-page">
+    <view class="pm-hero pm-hero--short">
+      <view class="pm-hero__glow" />
+      <view class="pm-hero__glow2" />
+      <view class="pm-hero__inner">
+        <view class="hero-top">
+          <text class="pm-hero__title">积分商城</text>
+          <text class="hero-link" @tap="goPoints">积分明细 ›</text>
+        </view>
+        <view class="pm-bignum hero-num">
+          <text class="pm-bignum__v">{{ currentBalance }}</text>
+          <text class="pm-bignum__u">可用积分</text>
+        </view>
+        <text class="pm-hero__cap hero-cap">
+          {{ currentAccount?.allianceName || '全部联盟' }} · 现在能换 {{ affordable }} 件
+        </text>
+      </view>
     </view>
 
-    <scroll-view v-if="accounts.length" scroll-x class="tabs" :show-scrollbar="false">
-      <view
-        v-for="item in accounts"
-        :key="item.allianceId"
-        class="tab"
-        :class="{ on: item.allianceId === allianceId }"
-        @tap="switchAlliance(item.allianceId)"
-      >
-        {{ item.allianceName }}
-      </view>
-    </scroll-view>
+    <view class="pm-body">
+      <scroll-view v-if="accounts.length > 1" scroll-x class="chips" :show-scrollbar="false">
+        <view
+          v-for="item in accounts"
+          :key="item.allianceId"
+          class="chip"
+          :class="{ on: item.allianceId === allianceId }"
+          @tap="switchAlliance(item.allianceId)"
+        >{{ item.allianceName }}</view>
+      </scroll-view>
 
-    <view class="pts-bar">
-      <view>
-        <text class="pts-bar__v">{{ currentBalance }}</text>
-        <text class="pts-bar__l">{{ currentAccount?.allianceName || '可用积分' }}</text>
+      <view v-if="showSkeleton" class="goods">
+        <view v-for="i in 4" :key="i" class="pm-skel skel-good" />
       </view>
-      <text class="pts-bar__r" @tap="goPoints">明细 ›</text>
-    </view>
-
-    <view class="list">
-      <skeleton v-if="showSkeleton" type="mall" :count="4" />
-      <view v-else-if="errorText && !list.length" class="fail">{{ errorText }}</view>
-      <empty-state v-else-if="!list.length" title="暂时没有可兑换的券" hint="切换联盟看看，或等上架新券" />
+      <view v-else-if="errorText && !list.length" class="pm-card fail">
+        <text class="fail__t">{{ errorText }}</text>
+      </view>
+      <view v-else-if="!list.length" class="pm-card pm-empty">
+        <view class="pm-empty__t">暂时没有可兑换的券</view>
+        <view class="pm-empty__d">切换联盟看看，或等上架新券</view>
+      </view>
       <template v-else>
         <view class="goods">
           <view
@@ -244,8 +255,9 @@ watch(
             hover-class="press"
             @tap="ask(item)"
           >
-            <view class="pic">
-              ¥{{ item.face }}
+            <view class="pic" :class="index % 2 ? 'pic--blue' : ''">
+              <text class="pic__cur">¥</text>
+              <text class="pic__val">{{ item.face }}</text>
               <text
                 v-if="item.remainingStock > 0 && item.remainingStock <= 10"
                 class="stock"
@@ -272,60 +284,58 @@ watch(
 </template>
 
 <style scoped>
-.page { min-height: 100vh; padding: 12rpx 32rpx 220rpx; box-sizing: border-box; background: #f3f7f8; }
-.nav { padding: 8rpx 0 12rpx; }
-.nav__title { font-size: 44rpx; font-weight: 800; letter-spacing: -1rpx; color: #0e1f26; }
-.tabs {
-  white-space: nowrap; margin-bottom: 16rpx; width: 100%;
-}
-.tab {
+.hero-top { display: flex; align-items: center; justify-content: space-between; }
+.hero-link { font-size: 22rpx; color: rgba(255, 255, 255, 0.6); padding: 4rpx 8rpx; }
+.hero-num { margin-top: 16rpx; }
+.hero-cap { display: block; margin-top: 10rpx; }
+
+.chips { white-space: nowrap; width: 100%; margin-bottom: 18rpx; }
+.chip {
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 14rpx 28rpx; margin-right: 12rpx; border-radius: 999rpx;
-  background: #e8eef1; color: #5a6d76; font-size: 26rpx; font-weight: 600;
+  padding: 14rpx 30rpx; margin-right: 12rpx; border-radius: 999rpx;
+  background: #fff; border: 1rpx solid #eaf0f2; color: #6d818b; font-size: 24rpx;
 }
-.tab.on {
-  background: #0e1f26; color: #fff;
-}
-.pts-bar {
-  display: flex; align-items: center; justify-content: space-between;
-  background: #fff; border-radius: 40rpx; padding: 24rpx 28rpx;
-  box-shadow: 0 16rpx 48rpx rgba(10, 60, 58, 0.06); margin-bottom: 20rpx;
-}
-.pts-bar__v { font-size: 40rpx; font-weight: 800; color: #00b8a0; margin-right: 12rpx; }
-.pts-bar__l { color: #8a9aa3; font-size: 24rpx; }
-.pts-bar__r { color: #8a9aa3; font-size: 24rpx; }
+.chip.on { background: #07262f; border-color: #07262f; color: #fff; font-weight: 700; }
+
 .goods { display: flex; flex-wrap: wrap; gap: 20rpx; }
+.skel-good { width: calc(50% - 10rpx); height: 400rpx; border-radius: 32rpx; }
 .good {
-  width: calc(50% - 10rpx); background: #fff; border-radius: 36rpx; overflow: hidden;
-  box-shadow: 0 16rpx 48rpx rgba(10, 60, 58, 0.06); box-sizing: border-box;
+  width: calc(50% - 10rpx); background: #fff; border: 1rpx solid #eaf0f2;
+  border-radius: 32rpx; overflow: hidden; box-sizing: border-box;
+  box-shadow: 0 8rpx 28rpx rgba(10, 60, 58, 0.05);
 }
-.good.dis { opacity: 0.62; }
+.good.dis { opacity: 0.66; }
 .pic {
-  position: relative; height: 180rpx; display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(160deg, #e6f9f6, #c9e2ff); color: #00766a;
-  font-size: 48rpx; font-weight: 800;
+  position: relative; height: 168rpx; display: flex; align-items: baseline; justify-content: center;
+  padding-top: 52rpx; box-sizing: border-box;
+  background: linear-gradient(150deg, #e8fbf7, #d3f3ec); color: #00766a;
 }
+.pic--blue { background: linear-gradient(150deg, #eaf2ff, #d9e8ff); color: #1c6dd0; }
+.pic__cur { font-size: 24rpx; margin-right: 2rpx; }
+.pic__val { font-size: 52rpx; font-weight: 800; line-height: 1; letter-spacing: -1rpx; }
 .stock {
-  position: absolute; right: 12rpx; top: 12rpx;
+  position: absolute; right: 14rpx; top: 14rpx;
   padding: 4rpx 14rpx; border-radius: 999rpx;
-  background: rgba(194, 42, 46, 0.92); color: #fff;
-  font-size: 18rpx; font-weight: 700;
+  background: #f5484d; color: #fff; font-size: 18rpx; font-weight: 700;
 }
-.info { padding: 20rpx; }
-.nm { display: block; font-size: 26rpx; font-weight: 700; color: #0e1f26; line-height: 1.35; min-height: 70rpx; }
-.price { margin-top: 8rpx; display: flex; align-items: baseline; gap: 8rpx; }
-.b { font-size: 32rpx; font-weight: 800; color: #00b8a0; }
-.muted { color: #8a9aa3; font-size: 22rpx; }
+.info { padding: 20rpx 22rpx 22rpx; }
+.nm {
+  display: block; font-size: 26rpx; font-weight: 700; color: #0e1f26;
+  line-height: 1.35; min-height: 70rpx;
+}
+.price { margin-top: 8rpx; display: flex; align-items: baseline; gap: 6rpx; }
+.b { font-size: 34rpx; font-weight: 800; color: #0e1f26; }
+.muted { color: #8a9aa3; font-size: 20rpx; }
 .btn {
-  margin-top: 16rpx; height: 64rpx; line-height: 64rpx; text-align: center;
+  margin-top: 16rpx; height: 62rpx; line-height: 62rpx; text-align: center;
   border-radius: 999rpx; background: linear-gradient(135deg, #00d6b2, #19a7f8);
   color: #fff; font-size: 24rpx; font-weight: 700;
 }
-.good.dis .btn { background: #e2eaee; color: #8a9aa3; }
+.good.dis .btn { background: #eef2f3; color: #a8b6bd; }
 .hint {
   display: block; margin-top: 10rpx; text-align: center;
-  color: #b0c0c7; font-size: 18rpx; line-height: 1.3;
+  color: #b3c0c7; font-size: 18rpx; line-height: 1.3;
 }
-.more { display: block; text-align: center; color: #8a9aa3; padding: 20rpx 0; }
-.fail { color: #c22a2e; font-weight: 700; }
+.more { display: block; text-align: center; color: #8a9aa3; font-size: 22rpx; padding: 24rpx 0; }
+.fail__t { font-size: 26rpx; color: #c0342f; line-height: 1.6; }
 </style>

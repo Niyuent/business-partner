@@ -575,58 +575,70 @@ watch(
 </script>
 
 <template>
-  <view class="page">
-    <view class="nav">
-      <view class="pill">
-        <view class="dot" />
-        <text>核销台 · {{ bossName || storeName || '店员' }}</text>
+  <view class="pm-page">
+    <view class="pm-hero">
+      <view class="pm-hero__glow" />
+      <view class="pm-hero__glow2" />
+      <view class="pm-hero__inner">
+        <view class="nav">
+          <view class="store-chip">
+            <view class="pm-hero__dot" />
+            <text class="store-chip__t">{{ bossName || storeName || '店员' }}</text>
+          </view>
+          <text class="nav-count">今日 {{ todayRedemptions }} 笔 · {{ todayPoints }} 分</text>
+        </view>
+
+        <view class="vf" :class="{ 'vf--busy': scanning }" hover-class="press" @tap="scan">
+          <view class="vf__corner vf__corner--tl" />
+          <view class="vf__corner vf__corner--tr" />
+          <view class="vf__corner vf__corner--bl" />
+          <view class="vf__corner vf__corner--br" />
+          <view class="laser" />
+          <text class="vf__hint">{{ scanning ? '正在识别…' : '点此扫码' }}</text>
+          <text class="vf__sub">会员码 / 代金券码</text>
+        </view>
+
+        <view class="scan-acts">
+          <view class="scan-act" hover-class="press" @tap="mockOpen = true">手输码</view>
+          <view class="scan-act" hover-class="press" @tap="recentOpen = true">
+            最近核销{{ recent.length ? ` ${recent.length}` : '' }}
+          </view>
+        </view>
       </view>
     </view>
 
-    <view v-if="loading" class="skel" />
-    <template v-else>
-      <view class="scan-box" @tap="scan">
-        <view class="viewfinder">
-          <view class="corner c1" />
-          <view class="corner c2" />
-          <view class="corner c3" />
-          <view class="corner c4" />
-          <view class="laser" />
-          <text class="scan-hint">{{ scanning ? '正在识别…' : '点此扫码' }}</text>
-        </view>
-        <view class="scan-tip">扫会员码：发积分 / 选券核销 / 兑券</view>
-        <view class="scan-sub">也可直接扫代金券码核销</view>
+    <view class="pm-body">
+      <view v-if="errorText" class="pm-card fail">
+        <text class="fail__t">{{ errorText }}</text>
+      </view>
+      <view v-if="success" class="pm-card ok">
+        <text class="ok__t">{{ successHint }}</text>
+        <text class="ok__d">可以继续扫下一张</text>
       </view>
 
-      <view class="scan-acts">
-        <view class="act" @tap="mockOpen = true">手输码</view>
-        <view class="act" @tap="recentOpen = true">
-          核销记录{{ recent.length ? ` (${recent.length})` : '' }}
-        </view>
+      <view v-if="loading" class="pm-card">
+        <view class="pm-skel" style="height: 120rpx" />
       </view>
-
-      <view v-if="errorText" class="fail">{{ errorText }}</view>
-      <view v-if="success" class="ok">{{ successHint }}，可继续扫下一张</view>
-
-      <view class="card">
-        <view class="flow">
-          <view class="av">核</view>
-          <view class="flow__main">
-            <view class="n">今日已成功核销</view>
-            <view class="d">扫券码或会员选券</view>
+      <template v-else>
+        <view class="pm-card stats-card">
+          <view class="pm-stats">
+            <view class="pm-stat">
+              <view class="pm-stat__v">{{ todayRedemptions }}</view>
+              <view class="pm-stat__l">今日核销</view>
+            </view>
+            <view class="pm-stat">
+              <view class="pm-stat__v">{{ todayPoints }}</view>
+              <view class="pm-stat__l">今日发分</view>
+            </view>
+            <view class="pm-stat" hover-class="press" @tap="recentOpen = true">
+              <view class="pm-stat__v">{{ recent.length }}</view>
+              <view class="pm-stat__l">本机记录</view>
+            </view>
           </view>
-          <view class="amt"><text class="b">{{ todayRedemptions }}</text><text class="s">笔</text></view>
+          <view class="stats-foot">扫会员码可发积分、选券核销或积分兑券</view>
         </view>
-        <view class="flow">
-          <view class="av">分</view>
-          <view class="flow__main">
-            <view class="n">今日已发放积分</view>
-            <view class="d">扫会员码录单</view>
-          </view>
-          <view class="amt"><text class="b">{{ todayPoints }}</text><text class="s">分</text></view>
-        </view>
-      </view>
-    </template>
+      </template>
+    </view>
 
     <slide-sheet :visible="mockOpen" @close="mockOpen = false">
       <view class="sheet__title">输入会员码或券码</view>
@@ -886,4 +898,53 @@ watch(
 .assist__risk--warn { border-left-color: #f0a35e; color: #a4611f; }
 .assist__risk--info { border-left-color: #7fc9bd; color: #3f6f68; }
 .assist__foot { margin-top: 10rpx; font-size: 21rpx; color: #8a9aa3; }
+
+/* ---------- 新首屏（深色） ---------- */
+.nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0; }
+.store-chip {
+  display: inline-flex; align-items: center; gap: 10rpx;
+  padding: 8rpx 20rpx; border-radius: 999rpx;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1rpx solid rgba(255, 255, 255, 0.16);
+}
+.store-chip__t { font-size: 20rpx; color: #d8f7f1; }
+.nav-count { font-size: 20rpx; color: rgba(255, 255, 255, 0.5); }
+
+.vf {
+  position: relative; overflow: hidden;
+  margin-top: 26rpx; height: 300rpx;
+  border-radius: 32rpx;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1rpx solid rgba(255, 255, 255, 0.14);
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12rpx;
+}
+.vf__corner { position: absolute; width: 34rpx; height: 34rpx; border: 3rpx solid #00d6b2; }
+.vf__corner--tl { left: 26rpx; top: 26rpx; border-right: none; border-bottom: none; border-radius: 12rpx 0 0 0; }
+.vf__corner--tr { right: 26rpx; top: 26rpx; border-left: none; border-bottom: none; border-radius: 0 12rpx 0 0; }
+.vf__corner--bl { left: 26rpx; bottom: 26rpx; border-right: none; border-top: none; border-radius: 0 0 0 12rpx; }
+.vf__corner--br { right: 26rpx; bottom: 26rpx; border-left: none; border-top: none; border-radius: 0 0 12rpx 0; }
+.vf__hint { position: relative; z-index: 2; font-size: 30rpx; font-weight: 700; color: #fff; }
+.vf__sub { position: relative; z-index: 2; font-size: 20rpx; color: rgba(255, 255, 255, 0.45); }
+.vf--busy .vf__hint { color: #7ff0dd; }
+
+.scan-acts { display: flex; gap: 20rpx; margin-top: 22rpx; }
+.scan-act {
+  flex: 1; text-align: center; padding: 18rpx 0; border-radius: 999rpx;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1rpx solid rgba(255, 255, 255, 0.16);
+  color: #d8f7f1; font-size: 24rpx;
+}
+
+/* ---------- 新内容区 ---------- */
+.stats-card { padding: 30rpx 16rpx 22rpx; }
+.stats-foot {
+  margin-top: 20rpx; padding-top: 18rpx; border-top: 1rpx solid #f2f6f7;
+  text-align: center; font-size: 20rpx; color: #b3c0c7;
+}
+.ok { border-left: 4rpx solid #00d6b2; }
+.ok__t { display: block; font-size: 26rpx; font-weight: 700; color: #00766a; }
+.ok__d { display: block; margin-top: 6rpx; font-size: 22rpx; color: #8a9aa3; }
+.fail { text-align: left; border-left: 4rpx solid #f5484d; }
+.fail__t { font-size: 26rpx; color: #c0342f; line-height: 1.55; }
 </style>

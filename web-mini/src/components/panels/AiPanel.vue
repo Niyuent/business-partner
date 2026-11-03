@@ -130,6 +130,7 @@ watch(
 <template>
   <view class="page">
     <view class="ai-head">
+      <view class="ai-head__glow" />
       <view class="top">
         <view class="orb"><text class="orb__t">AI</text></view>
         <view class="meta">
@@ -214,13 +215,26 @@ watch(
   overflow: hidden;
 }
 .ai-head {
+  position: relative;
+  overflow: hidden;
   flex-shrink: 0;
-  padding: 28rpx 32rpx 28rpx;
-  background: linear-gradient(135deg, #09303a 0%, #0b2440 100%);
-  border-radius: 0 0 40rpx 40rpx;
+  padding: 28rpx 32rpx 30rpx;
+  background: linear-gradient(148deg, #07262f 0%, #0a2338 52%, #0d2f4a 100%);
+  border-radius: 0 0 44rpx 44rpx;
   color: #fff;
 }
+.ai-head__glow {
+  position: absolute;
+  right: -140rpx;
+  top: -180rpx;
+  width: 400rpx;
+  height: 400rpx;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(0, 214, 178, 0.3) 0%, rgba(0, 214, 178, 0) 70%);
+}
 .top {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
 }
@@ -312,6 +326,7 @@ watch(
 .bubble {
   display: block;
   background: #fff;
+  border: 1rpx solid #eef3f4;
   border-radius: 24rpx;
   padding: 18rpx 22rpx;
   font-size: 26rpx;
@@ -319,10 +334,10 @@ watch(
   color: #0e1f26;
   white-space: pre-wrap;
   word-break: break-word;
-  box-shadow: 0 8rpx 24rpx rgba(10, 60, 58, 0.06);
 }
 .msg.is-user .bubble {
-  background: linear-gradient(135deg, #00d6b2, #19a7f8);
+  background: #07262f;
+  border-color: #07262f;
   color: #fff;
   border-bottom-right-radius: 8rpx;
 }

@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { onPullDownRefresh, onReachBottom, onShow } from '@dcloudio/uni-app';
-import EmptyState from '@/components/EmptyState.vue';
-import ListSkeleton from '@/components/ListSkeleton.vue';
 import NetworkBanner from '@/components/NetworkBanner.vue';
 import { dayText, fetchPointAccount, fetchPointTransactions } from '@/services/member';
 import { friendlyMessage } from '@/utils/errors';
@@ -63,7 +61,7 @@ function mapRow(row: {
   let kindClass = '';
   if (isEarn) {
     kindTag = isSub ? '专属积分' : '通用积分';
-    kindClass = isSub ? 'tag--sub' : 'tag--main';
+    kindClass = isSub ? 'pm-pill--warn' : 'pm-pill--teal';
     label = isSub ? '附属消费获得' : '主体消费获得';
   }
   return {
@@ -117,87 +115,94 @@ onReachBottom(() => more());
 </script>
 
 <template>
-  <view class="page">
+  <view class="pm-page pm-page--plain">
     <network-banner />
-    <view v-if="summary" class="summary">
-      <view class="summary__main">
-        <text class="summary__v">{{ summary.available }}</text>
-        <text class="summary__l">可用积分</text>
-      </view>
-      <text v-if="summary.expiringSoon > 0" class="summary__warn">
-        {{ summary.expiringSoon }} 分即将过期
-      </text>
-    </view>
-    <view class="hint">
-      通用积分可在所有店换券；专属积分仅限在主体店换券
-    </view>
-    <list-skeleton v-if="loading && !list.length" />
-    <view v-else class="list">
-      <view v-if="errorText && !list.length" class="fail">{{ errorText }}</view>
-      <empty-state v-else-if="!list.length" title="还没有积分明细" hint="获得或使用积分后会出现在这里" />
-      <template v-else>
-        <view v-for="item in list" :key="item.id" class="row" hover-class="press" hover-start-time="20">
-          <view class="row__main">
-            <view class="row__top">
-              <text class="row__label">{{ item.label }}</text>
-              <text v-if="item.kindTag" class="tag" :class="item.kindClass">{{ item.kindTag }}</text>
-            </view>
-            <text class="time">{{ item.day }}</text>
-          </view>
-          <view class="amt">
-            <text :class="item.amount >= 0 ? 'plus' : 'minus'">
-              {{ item.amount > 0 ? '+' : '' }}{{ item.amount }}
-              <text v-if="item.isEarn" class="amt-kind">{{ item.kindTag }}</text>
-            </text>
-            <text v-if="item.merchantName || item.allianceName" class="amt-tag">
-              [{{ item.merchantName || item.allianceName }}]
-            </text>
-          </view>
+
+    <view class="pm-hero pm-hero--short">
+      <view class="pm-hero__glow" />
+      <view class="pm-hero__glow2" />
+      <view class="pm-hero__inner">
+        <view class="hero-top">
+          <text class="pm-hero__title">积分明细</text>
+          <text class="hero-sub">{{ total }} 条记录</text>
         </view>
-        <text v-if="loadingMore" class="empty">正在加载…</text>
-        <text v-else-if="list.length >= total || list.length >= 50" class="empty">没有更多了</text>
-      </template>
+        <view class="pm-bignum hero-num">
+          <text class="pm-bignum__v">{{ summary ? summary.available : '—' }}</text>
+          <text class="pm-bignum__u">可用积分</text>
+        </view>
+        <view v-if="summary && summary.expiringSoon > 0" class="pm-hero__chip hero-chip">
+          <view class="pm-hero__dot" />
+          <text>{{ summary.expiringSoon }} 分即将过期</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="pm-body">
+      <view class="pm-card hint">
+        通用积分可在所有店换券，专属积分仅限在主体店换券
+      </view>
+
+      <view v-if="loading && !list.length">
+        <view class="pm-card"><view class="pm-skel" style="height: 240rpx" /></view>
+      </view>
+      <view v-else-if="errorText && !list.length" class="pm-card fail">
+        <text class="fail__t">{{ errorText }}</text>
+      </view>
+      <view v-else-if="!list.length" class="pm-card pm-empty">
+        <view class="pm-empty__t">还没有积分明细</view>
+        <view class="pm-empty__d">获得或使用积分后会出现在这里</view>
+      </view>
+      <view v-else class="pm-card pm-card--flush">
+        <view v-for="item in list" :key="item.id" class="rec">
+          <view class="rec__main">
+            <view class="rec__top">
+              <text class="rec__label">{{ item.label }}</text>
+              <text v-if="item.kindTag" class="pm-pill" :class="item.kindClass">{{ item.kindTag }}</text>
+            </view>
+            <text class="rec__sub">
+              {{ item.day }}<text v-if="item.merchantName || item.allianceName"> · {{ item.merchantName || item.allianceName }}</text>
+            </text>
+          </view>
+          <text class="rec__amt" :class="item.amount >= 0 ? 'is-plus' : 'is-minus'">
+            {{ item.amount > 0 ? '+' : '' }}{{ item.amount }}
+          </text>
+        </view>
+      </view>
+
+      <text v-if="loadingMore" class="more">正在加载…</text>
+      <text v-else-if="list.length >= total || list.length >= 50" class="more">没有更多了</text>
     </view>
   </view>
 </template>
 
 <style scoped>
-.page { min-height: 100vh; padding: 24rpx 32rpx; box-sizing: border-box; }
+.hero-top { display: flex; align-items: center; justify-content: space-between; }
+.hero-sub { font-size: 20rpx; color: rgba(255, 255, 255, 0.5); }
+.hero-num { margin-top: 16rpx; }
+.hero-chip { margin-top: 16rpx; }
+
 .hint {
-  margin-bottom: 16rpx; padding: 16rpx 20rpx; border-radius: 16rpx;
-  background: #e8fbf7; color: #00766a; font-size: 22rpx; line-height: 1.45; font-weight: 600;
+  font-size: 22rpx; color: #00766a; line-height: 1.5;
+  background: #e8fbf7; border-color: #c7f5eb;
+  margin-bottom: 20rpx;
 }
-.summary {
-  display: flex; align-items: center; justify-content: space-between;
-  background: #fff; border-radius: 24rpx; padding: 24rpx 28rpx; margin-bottom: 16rpx;
-  box-shadow: 0 8rpx 24rpx rgba(10, 60, 58, 0.05);
+
+.rec {
+  display: flex; align-items: center; gap: 20rpx;
+  padding: 26rpx 30rpx;
 }
-.summary__main { display: flex; align-items: baseline; gap: 12rpx; }
-.summary__v { font-size: 48rpx; font-weight: 800; color: #00b8a0; font-variant-numeric: tabular-nums; }
-.summary__l { color: #8a9aa3; font-size: 24rpx; }
-.summary__warn {
-  padding: 8rpx 18rpx; border-radius: 999rpx;
-  background: #fff4e6; color: #b26b00; font-size: 22rpx; font-weight: 700;
+.rec + .rec { border-top: 1rpx solid #f2f6f7; }
+.rec__main { flex: 1; min-width: 0; }
+.rec__top { display: flex; align-items: center; gap: 12rpx; flex-wrap: wrap; }
+.rec__label { font-size: 27rpx; font-weight: 600; color: #0e1f26; }
+.rec__sub { display: block; margin-top: 8rpx; font-size: 22rpx; color: #8a9aa3; }
+.rec__amt {
+  flex-shrink: 0; font-size: 32rpx; font-weight: 800;
+  font-variant-numeric: tabular-nums;
 }
-.list { padding-bottom: 40rpx; }
-.row {
-  background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 16rpx;
-  display: flex; justify-content: space-between; align-items: center; gap: 16rpx;
-}
-.row__main { min-width: 0; flex: 1; }
-.row__top { display: flex; align-items: center; gap: 12rpx; flex-wrap: wrap; }
-.row__label { display: block; font-weight: 700; }
-.tag {
-  font-size: 20rpx; padding: 4rpx 12rpx; border-radius: 999rpx; font-weight: 700;
-}
-.tag--main { color: #0f766e; background: #ccfbf1; }
-.tag--sub { color: #9a3412; background: #ffedd5; }
-.time { display: block; margin-top: 6rpx; color: #94a3b8; font-size: 24rpx; }
-.amt { text-align: right; flex-shrink: 0; max-width: 48%; }
-.plus { color: #0f766e; font-weight: 700; }
-.minus { color: #b91c1c; font-weight: 700; }
-.amt-kind { margin-left: 6rpx; font-size: 22rpx; font-weight: 700; opacity: 0.85; }
-.amt-tag { display: block; margin-top: 4rpx; font-size: 20rpx; font-weight: 600; color: #64748b; }
-.empty, .fail { display: block; color: #64748b; padding: 20rpx 0; }
-.fail { color: #b91c1c; font-weight: 700; }
+.is-plus { color: #00766a; }
+.is-minus { color: #c0342f; }
+
+.more { display: block; text-align: center; font-size: 22rpx; color: #8a9aa3; padding: 28rpx 0; }
+.fail__t { font-size: 26rpx; color: #c0342f; line-height: 1.6; }
 </style>
