@@ -183,8 +183,10 @@ export function redeemCoupon(body: {
   storeId?: number | null;
   orderAmount: number;
   orderNo: string;
+  /** 幂等键：一次确认生成一个，重试复用；同键返回首次结果（idempotent:true）而非 409 */
+  requestId?: string;
 }) {
-  return request<{ id: number }>({
+  return request<{ id: number; idempotent?: boolean }>({
     url: '/redemptions',
     method: 'POST',
     data: {
@@ -192,6 +194,7 @@ export function redeemCoupon(body: {
       orderAmount: body.orderAmount,
       orderNo: body.orderNo,
       ...(body.storeId ? { storeId: body.storeId } : {}),
+      ...(body.requestId ? { requestId: body.requestId } : {}),
       channel: 'SCAN',
       orderSource: 'APPLET',
     },

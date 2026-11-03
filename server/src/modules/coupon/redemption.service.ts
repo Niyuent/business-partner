@@ -47,6 +47,19 @@ function isMysqlDeadlock(e: unknown): boolean {
 }
 
 /**
+ * 是否撞在幂等键唯一索引上（P2002 且 meta.target 含 requestId）。
+ * 同键并发时赢家已提交，输家应回读重放，而不是当成「券已使用」冲突。
+ */
+function isRequestIdRace(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const err = e as { code?: string; meta?: { target?: unknown } };
+  if (err.code !== 'P2002') return false;
+  const target = err.meta?.target;
+  const text = Array.isArray(target) ? target.join(',') : String(target ?? '');
+  return text.includes('requestId');
+}
+
+/**
  * 校验失败 → HTTP 状态映射
  *
  * 硬约束里每条失败都有明确的 HTTP 语义：券不存在 404、越权/越门店 403、状态冲突 409。
@@ -61,6 +74,10 @@ function httpStatusFor(reasonCode: string): HttpStatus {
     case ReasonCode.STORE_NOT_OWNED:
     case ReasonCode.FORBIDDEN_SCOPE:
       return HttpStatus.FORBIDDEN;
+    case ReasonCode.THRESHOLD_NOT_MET:
+    case ReasonCode.REQUIRE_GREATER_THAN_FACE:
+    case ReasonCode.PRODUCT_NOT_IN_SCOPE:
+      return HttpStatus.BAD_REQUEST;
     default:
       return HttpStatus.CONFLICT;
   }
@@ -174,6 +191,23 @@ export class RedemptionService {
     if (!ctx.instance) {
       throw BizException.notFound(ReasonCode.CODE_NOT_FOUND, `券码 ${dto.code} 不存在`);
     }
+
+    // ① 幂等键命中 → 直接回上次核销结果（200 + idempotent:true）。
+    // 必须放在 runChecks **之前**：否则重试会先被「券已使用」拦成 409，
+    // 客户端就分不清「重试成功」和「真的冲突了」（与 point.service exchange 同口径）。
+    if (dto.requestId) {
+      const exist = await this.prisma.redemptionRecord.findFirst({
+        where: {
+          requestId: dto.requestId,
+          userId: ctx.instance.userId,
+          status: RedemptionStatus.SUCCESS,
+        },
+      });
+      if (exist) {
+        return { ...exist, idempotent: true };
+      }
+    }
+
     const { failure } = await this.runChecks(ctx, dto);
     if (failure) {
       throw new BizException(failure.reasonCode, failure.message, httpStatusFor(failure.reasonCode));
@@ -287,6 +321,7 @@ export class RedemptionService {
             orderId,
             channel: (dto.channel as RedemptionChannel) ?? RedemptionChannel.MANUAL,
             status: RedemptionStatus.SUCCESS,
+            requestId: dto.requestId ?? null,
             redeemedAt: new Date(),
           },
         });
@@ -315,6 +350,7 @@ export class RedemptionService {
               faceValue,
               discountAmount,
               channel: record.channel,
+              requestId: dto.requestId ?? null,
               remark: dto.remark?.trim() || null,
             },
             ip: ip ?? null,
@@ -327,6 +363,18 @@ export class RedemptionService {
       });
     } catch (e) {
       if (attempt < 2 && isMysqlDeadlock(e)) continue;
+      // 同键并发（requestId 唯一索引 P2002）：赢家已提交，输家回读一次按幂等重放，
+      // 不把客户端重试当成冲突拒绝。（couponInstanceId+status 索引的 P2002 仍是真冲突，走原映射）
+      if (dto.requestId && isRequestIdRace(e)) {
+        const exist = await this.prisma.redemptionRecord.findFirst({
+          where: {
+            requestId: dto.requestId,
+            userId: instance.userId,
+            status: RedemptionStatus.SUCCESS,
+          },
+        });
+        if (exist) return { ...exist, idempotent: true };
+      }
       throw this.translatePrismaConflict(e, instance.code ?? dto.code);
     }
     }
@@ -575,6 +623,8 @@ export class RedemptionService {
                 status: true,
                 ownerMerchantId: true,
                 creatorMerchantId: true,
+                requireGreaterThanFace: true,
+                applicableScope: true,
                 stores: { select: { store: { select: { id: true, name: true } } } },
               },
             },
@@ -594,6 +644,8 @@ export class RedemptionService {
                 status: true,
                 ownerMerchantId: true,
                 creatorMerchantId: true,
+                requireGreaterThanFace: true,
+                applicableScope: true,
                 stores: { select: { store: { select: { id: true, name: true } } } },
               },
             },
@@ -711,6 +763,59 @@ export class RedemptionService {
       );
     }
     if (ctx.threshold > 0) pass(`满足使用门槛（满 ${ctx.threshold}）`);
+
+    // ⑦b 商家自选：实付必须大于面值（未开启则不拦，哪怕实付 1 元、面值 15 元）
+    if (instance.template.requireGreaterThanFace) {
+      const orderAmount = dto.orderAmount;
+      if (orderAmount === undefined || orderAmount === null) {
+        return fail(
+          '实付大于面值',
+          ReasonCode.REQUIRE_GREATER_THAN_FACE,
+          '该券要求实际支付金额必须大于券面值，请填写订单金额',
+        );
+      }
+      if (orderAmount <= ctx.faceValue) {
+        return fail(
+          '实付大于面值',
+          ReasonCode.REQUIRE_GREATER_THAN_FACE,
+          '该券要求实际支付金额必须大于券面值，请增加消费金额',
+        );
+      }
+      pass(`实付 ${orderAmount} > 面值 ${ctx.faceValue}`);
+    }
+
+    // ⑦c 适用商品范围（传了 productIds 才校验；未传则跳过，兼容旧收银）
+    const productScope = (instance.template.applicableScope as { productScope?: string; productIds?: string[] } | null)
+      ?.productScope;
+    const allowedProducts = ((instance.template.applicableScope as { productIds?: string[] } | null)?.productIds ?? []).map(
+      String,
+    );
+    if (dto.productIds?.length) {
+      if (productScope === 'SPECIFIED') {
+        const hit = dto.productIds.some((id) => allowedProducts.includes(String(id)));
+        if (!hit) {
+          return fail(
+            '商品在适用范围内',
+            ReasonCode.PRODUCT_NOT_IN_SCOPE,
+            `该券仅限指定商品可用（${allowedProducts.slice(0, 5).join('、') || '未配置'}），本单商品均不在范围内`,
+          );
+        }
+        pass('商品在指定可用范围内');
+      } else if (productScope === 'EXCLUDE_SALE') {
+        // 约定：以 SALE- / SPECIAL- 前缀标记特价 SKU；也可由收银把特价 ID 放入 productIds 并配合此开关
+        const saleHit = dto.productIds.some(
+          (id) => String(id).startsWith('SALE-') || String(id).startsWith('SPECIAL-'),
+        );
+        if (saleHit) {
+          return fail(
+            '排除特价商品',
+            ReasonCode.PRODUCT_NOT_IN_SCOPE,
+            '该券不可用于特价商品，请调整商品后重试',
+          );
+        }
+        pass('本单不含特价商品');
+      }
+    }
 
     // ⑧ 一单一券（verify 阶段也拦，避免用户走到确认弹窗才失败）
     if (dto.orderNo) {

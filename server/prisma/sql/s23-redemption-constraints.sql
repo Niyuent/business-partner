@@ -58,8 +58,24 @@ SET @ddl := IF(@idx_exists = 0,
   'SELECT "redemption_records 查询索引已存在，跳过" AS note');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
+-- ---------------------------------------------------------------------------
+-- 核销幂等键：redemption_records (userId, requestId) 唯一
+--   → 同键重试返回首次结果（200 + idempotent:true），不会重复核销
+--   → requestId 可空：历史行与不传键的调用方（Web 后台）不受影响，NULL 不占唯一槽位
+-- 违反（同键并发）→ 应用层回读重放，不报冲突
+-- ---------------------------------------------------------------------------
+SET @idx_exists := (
+  SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'redemption_records'
+    AND INDEX_NAME = 'redemption_records_userId_requestId_key'
+);
+SET @ddl := IF(@idx_exists = 0,
+  'ALTER TABLE redemption_records ADD UNIQUE KEY redemption_records_userId_requestId_key (userId, requestId)',
+  'SELECT "redemption_records (userId, requestId) 唯一索引已存在，跳过" AS note');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
 -- ============================================================================
--- 验证：三条唯一 / 索引约束都应存在
+-- 验证：四条唯一 / 索引约束都应存在
 -- ============================================================================
 SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, NON_UNIQUE
 FROM information_schema.STATISTICS
@@ -67,6 +83,7 @@ WHERE TABLE_SCHEMA = DATABASE()
   AND INDEX_NAME IN (
     'orders_couponInstanceId_key',
     'redemption_records_couponInstanceId_status_key',
-    'redemption_records_merchantId_storeId_redeemedAt_idx'
+    'redemption_records_merchantId_storeId_redeemedAt_idx',
+    'redemption_records_userId_requestId_key'
   )
 ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX;

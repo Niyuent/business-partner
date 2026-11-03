@@ -12,6 +12,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/auth/login` | 账号密码登录，返回 token + 角色 + 权限码 + 商家上下文 **[M]** |
+| POST | `/auth/user-login` | C 端微信登录（公开）；可选 `inviterCode=U{userId}`，仅新用户首触记录邀请归因 |
 | POST | `/auth/logout` | |
 | GET | `/auth/profile` | 当前账号信息 **[M]** |
 | PUT | `/auth/password` | 修改密码 |
@@ -34,7 +35,8 @@
 | POST | `/merchants` | 后台代建附属商家 |
 | PUT | `/merchants/:id` | 基础信息编辑 |
 | PATCH | `/merchants/:id/status` | 启用 / 暂停 / 驳回 |
-| GET | `/merchants/applications` | 入驻申请列表 |
+| GET | `/merchants/applications` | 入驻申请列表（含邀请方 inviter） |
+| POST | `/merchants/applications` | 公开提交入驻申请（同 IP 3 次/小时）；可选 `inviteCode=SM{merchantId}` 记录邀请归因 |
 | POST | `/merchants/applications/:id/approve` | 通过（建账号 + 默认门店） |
 | POST | `/merchants/applications/:id/reject` | 驳回（填原因） |
 | GET | `/merchants/applications/export` | 导出（前端 CSV） |
@@ -119,7 +121,7 @@
 | 方法 | 路径 | 权限码 | 说明 |
 |---|---|---|---|
 | POST | `/redemptions/verify` | `redemption:verify` / `redemption:create`（OR） | **只读**校验，**HTTP 200**（S2.4 追问1：只读操作不返回 201 Created）。可核销 → 200 + `redeemable:true` + 券信息 + 逐项 `checks`；不可核销 → **404/403/409**（`CODE_NOT_FOUND` / `COUPON_ALREADY_USED` / `COUPON_FROZEN` / `COUPON_EXPIRED` / `TEMPLATE_NOT_AVAILABLE` / `STORE_NOT_OWNED` / `STORE_NOT_IN_SCOPE` / `COUPON_NOT_BELONG_TO_USER` / `THRESHOLD_NOT_MET` / `ORDER_ALREADY_HAS_COUPON`），且响应 `data` 仍带 `coupon/checks` 供前端展示 |
-| POST | `/redemptions` | `redemption:create` | 执行核销。`orderNo` 必填（不存在则创建 CONSUME 订单）。事务内：订单条件绑定（409 `ORDER_ALREADY_HAS_COUPON`）→ 券实例条件更新 UNUSED→USED（409）→ 券码 REDEEMED → 模板 `usedCount+1` → 核销记录（`@@unique([couponInstanceId,status])` 兜底）→ 审计 `redemption:create` |
+| POST | `/redemptions` | `redemption:create` | 执行核销。`orderNo` 必填（不存在则创建 CONSUME 订单）。事务内：订单条件绑定（409 `ORDER_ALREADY_HAS_COUPON`）→ 券实例条件更新 UNUSED→USED（409）→ 券码 REDEEMED → 模板 `usedCount+1` → 核销记录（`@@unique([couponInstanceId,status])` 兜底）→ 审计 `redemption:create`。**幂等键**：可选 `requestId`，同 `(userId, requestId)` 重复提交返回首次结果（200 + `idempotent:true`），不报 409；唯一索引 `redemption_records(userId, requestId)` 兜底，同键并发由应用层回读重放 |
 | GET | `/redemptions` | `redemption:view` | 列表（code / templateId / userId / storeId / merchantId / status / 时间筛选）+ `summary` 按商家分组合计。**数据隔离**：平台全量；主体=自己门店 + 自己模板的核销；附属 / 店员=本店；附属传别人 `merchantId` → 403 `FORBIDDEN_SCOPE` |
 | POST | `/redemptions/:id/reverse` | `redemption:reverse` | 冲正：记录置 `REVERSED`（保留追溯），券回 `UNUSED`、券码回 `ISSUED`、`usedCount−1`、订单解绑。**`reason` 必填（≥5 字符）**，写入 `redemption_records.reverseReason` + 审计日志。**权限收紧（S2.4）**：附属商家 / 店员只能冲正**本店 + 核销后 24 小时内**的记录 → 超时 403 `REVERSE_WINDOW_EXPIRED`、跨店 403 `STORE_NOT_OWNED`，需主体商家操作（主体 / 平台无时间窗）。重复冲正 → 409 `REDEMPTION_ALREADY_REVERSED`。场景：订单取消 / 误核销 / 异常订单判定券不参与结算 |
 

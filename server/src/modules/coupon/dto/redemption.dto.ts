@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayUnique,
+  IsArray,
   IsDateString,
   IsEnum,
   IsIn,
@@ -53,12 +55,23 @@ export class VerifyCouponDto {
   @Length(4, 32)
   orderNo?: string;
 
-  @ApiPropertyOptional({ description: '订单金额（校验满减门槛）', example: 128 })
+  @ApiPropertyOptional({ description: '订单金额（校验满减门槛 / 实付>面值）', example: 128 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   orderAmount?: number;
+
+  @ApiPropertyOptional({
+    description: '本单商品 ID 列表（校验指定商品可用 / 排除特价商品时传入）',
+    example: ['SKU-001', 'SKU-002'],
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsString({ each: true })
+  productIds?: string[];
 }
 
 /**
@@ -89,6 +102,16 @@ export class CreateRedemptionDto extends VerifyCouponDto {
   @IsString()
   @Length(1, 200)
   remark?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '幂等键：前端一次确认生成一个（建议用 utils/idem 的 genRequestId）。同键重试返回首次核销结果（idempotent:true），不会重复核销',
+    example: 'r17300000000001234',
+  })
+  @IsOptional()
+  @IsString()
+  @Length(4, 64)
+  requestId?: string;
 }
 
 export class QueryRedemptionsDto extends PageQueryDto {

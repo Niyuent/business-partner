@@ -796,6 +796,8 @@ model RedemptionRecord {
   orderId          Int?              @db.UnsignedInt
   channel          RedemptionChannel @default(MANUAL)
   status           RedemptionStatus  @default(SUCCESS)
+  /// 幂等键：前端一次确认生成一个；同键重试返回首次结果（200 + idempotent:true），不是 409
+  requestId        String?           @db.VarChar(64)
   // 冲正：原因必填（≥5 字符），与审计日志双写，供事后追溯
   reverseReason    String?           @db.VarChar(500)
   reversedAt       DateTime?
@@ -809,6 +811,8 @@ model RedemptionRecord {
 
   // H4：同一券不可能存在两条 SUCCESS 记录（冲正后 status 变更，允许再次核销）
   @@unique([couponInstanceId, status])
+  // 幂等键：同 (userId, requestId) 重复提交返回上次结果（与 point_transactions 同 pattern）
+  @@unique([userId, requestId])
   @@index([merchantId, storeId, redeemedAt])
   @@map("redemption_records")
 }

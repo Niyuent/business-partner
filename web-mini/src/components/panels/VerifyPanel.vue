@@ -20,7 +20,7 @@ import {
 } from '@/services/merchant';
 import { earnWithOrder } from '@/services/earn';
 import { friendlyMessage } from '@/utils/errors';
-import { genOrderNo } from '@/utils/idem';
+import { genOrderNo, genRequestId } from '@/utils/idem';
 import { promptSubscribe } from '@/utils/subscribe';
 import type { ScannedMember } from '@/utils/memberQr';
 
@@ -40,6 +40,8 @@ const coupon = ref<CouponPreview | null>(null);
 const code = ref('');
 const amount = ref('');
 const confirming = ref(false);
+/** 本次确认的幂等键：开抽屉时生成，成功后清空；重试复用同键，后端返回首次结果而非 409 */
+const redeemKey = ref('');
 const success = ref(false);
 const burst = ref(false);
 const todayRedemptions = ref(0);
@@ -184,6 +186,7 @@ async function inspectCoupon(value: string) {
       thresholdAmount: result.coupon.thresholdAmount,
     };
     amount.value = '';
+    redeemKey.value = genRequestId();
     drawer.value = true;
   } catch (error) {
     drawer.value = false;
@@ -211,10 +214,18 @@ async function confirmRedeem() {
   }
   confirming.value = true;
   errorText.value = '';
+  if (!redeemKey.value) redeemKey.value = genRequestId();
   const orderNo = genOrderNo();
   try {
     await verifyCoupon({ code: code.value, storeId: storeId.value, orderAmount: pay, orderNo });
-    await redeemCoupon({ code: code.value, storeId: storeId.value, orderAmount: pay, orderNo });
+    await redeemCoupon({
+      code: code.value,
+      storeId: storeId.value,
+      orderAmount: pay,
+      orderNo,
+      requestId: redeemKey.value,
+    });
+    redeemKey.value = '';
     drawer.value = false;
     memberOpen.value = false;
     markSuccess('核销成功');
