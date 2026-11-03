@@ -9,8 +9,11 @@ import { IS_DEV } from '@/utils/env';
  * 生产环境必须在微信后台配置 request 合法域名（https）。
  */
 
-/** 局域网调试 IP，真机预览时使用；storage 优先，key=`mini_api_host` */
-export const DEV_LAN_HOST = '10.5.126.81';
+/**
+ * 局域网调试 IP，真机预览时使用；storage 优先，key=`mini_api_host`。
+ * 只在开发构建里存在：发布包中该常量会被折叠成空串，避免把开发者内网地址带进产物。
+ */
+export const DEV_LAN_HOST = import.meta.env.DEV ? '10.5.126.81' : '';
 
 /** 发布构建的生产源（如 https://api.example.com）；构建时由 VITE_API_ORIGIN 注入，仅 release 生效 */
 const RELEASE_API_ORIGIN = String(import.meta.env.VITE_API_ORIGIN || '').replace(/\/+$/, '');
@@ -32,6 +35,11 @@ function resolveHost() {
   }
   if (!import.meta.env.DEV && RELEASE_API_ORIGIN) {
     return RELEASE_API_ORIGIN.replace(/^https?:\/\//, '');
+  }
+  if (!import.meta.env.DEV) {
+    // 发布构建既没注入 VITE_API_ORIGIN：回环地址必然不通（和用内网 IP 一样连不上），
+    // 但至少不把开发者内网结构打进包里。真机联调请配 .env 的 VITE_API_ORIGIN。
+    return '127.0.0.1';
   }
   return isWechatDevtools() ? '127.0.0.1' : DEV_LAN_HOST;
 }

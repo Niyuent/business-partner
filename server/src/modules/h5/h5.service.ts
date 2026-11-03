@@ -59,9 +59,12 @@ export class H5Service {
     return this.points.listExchangeRecords({ ...query, userId: p.userId }, this.scope(p));
   }
 
-  /** 可兑换券（已上架 + 设了兑换积分 + 有库存），分页给小程序列表用。 */
-  async couponTemplates(page = 1, pageSize = 10) {
-    const all = (await this.templates()).list;
+  /** 可兑换券（已上架 + 设了兑换积分 + 有库存），按联盟过滤后分页。 */
+  async couponTemplates(allianceId: number, page = 1, pageSize = 10) {
+    if (!allianceId || allianceId < 1) {
+      throw BizException.badRequest(ReasonCode.ALLIANCE_ID_REQUIRED, '查询券列表必须指定 allianceId');
+    }
+    const all = (await this.templates(allianceId)).list;
     const size = Math.min(Math.max(pageSize, 1), 20);
     const current = Math.max(page, 1);
     const start = (current - 1) * size;
@@ -85,7 +88,16 @@ export class H5Service {
     const [rows, total] = await Promise.all([
       this.prisma.couponInstance.findMany({
         where,
-        include: { template: { select: { name: true, faceValue: true, subtitle: true } } },
+        include: {
+          template: {
+            select: {
+              name: true,
+              faceValue: true,
+              subtitle: true,
+              alliance: { select: { name: true } },
+            },
+          },
+        },
         orderBy: { id: 'desc' },
         skip: (current - 1) * size,
         take: size,
@@ -100,6 +112,8 @@ export class H5Service {
         name: row.template?.name ?? '代金券',
         subtitle: row.template?.subtitle ?? '',
         faceValue: Number(row.template?.faceValue ?? 0),
+        /** 券所属联盟名：卡包里显示「在哪家用」，避免用户拿着券不知道去哪 */
+        allianceName: row.template?.alliance?.name ?? '',
         expireAt: row.expireAt,
         usedAt: row.usedAt,
       })),
@@ -109,10 +123,14 @@ export class H5Service {
     };
   }
 
-  /** 可兑换券（已上架 + 设了兑换积分 + 有库存） */
-  async templates() {
+  /** 可兑换券（已上架 + 设了兑换积分 + 有库存）；传 allianceId 时只返回该联盟 */
+  async templates(allianceId?: number) {
     const rows = await this.prisma.couponTemplate.findMany({
-      where: { status: 'PUBLISHED', pointsCost: { gt: 0 } },
+      where: {
+        status: 'PUBLISHED',
+        pointsCost: { gt: 0 },
+        ...(allianceId && allianceId > 0 ? { allianceId } : {}),
+      },
       orderBy: { id: 'asc' },
     });
     return {
@@ -123,12 +141,16 @@ export class H5Service {
           name: t.name,
           subtitle: t.subtitle,
           status: t.status,
+          ownerType: t.ownerType,
+          allianceId: t.allianceId,
           faceValue: Number(t.faceValue),
           thresholdAmount: Number(t.thresholdAmount),
           pointsCost: t.pointsCost,
           perUserLimit: t.perUserLimit,
           totalStock: t.totalStock,
           remainingStock: t.totalStock - t.issuedCount,
+          /** 前端极简提示：附属券需主体积分，不暴露「主体券/附属券」字眼 */
+          requiresMainPoints: t.ownerType === 'SUB_COUPON',
         })),
     };
   }
@@ -139,8 +161,18 @@ export class H5Service {
     if (forged && forged !== p.userId) {
       throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '不能为其它用户兑换积分');
     }
+    if (!dto.allianceId || dto.allianceId < 1) {
+      throw BizException.badRequest(ReasonCode.ALLIANCE_ID_REQUIRED, '兑换必须指定 allianceId');
+    }
     return this.points.exchange(
-      { userId: p.userId, templateId: dto.templateId, requestId: dto.requestId, channel: dto.channel ?? 'H5', remark: dto.remark },
+      {
+        userId: p.userId,
+        allianceId: dto.allianceId,
+        templateId: dto.templateId,
+        requestId: dto.requestId,
+        channel: dto.channel ?? 'H5',
+        remark: dto.remark,
+      },
       this.scope(p),
     );
   }

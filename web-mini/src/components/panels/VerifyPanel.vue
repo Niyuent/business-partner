@@ -22,7 +22,11 @@ import { earnWithOrder } from '@/services/earn';
 import { friendlyMessage } from '@/utils/errors';
 import { genOrderNo, genRequestId } from '@/utils/idem';
 import { promptSubscribe } from '@/utils/subscribe';
+import { disposeDing, playDing } from '@/utils/sound';
 import type { ScannedMember } from '@/utils/memberQr';
+
+/** 收银高峰的常用金额，点一下直接填入，省掉手输。 */
+const AMOUNT_PRESETS = [10, 20, 50, 100, 200];
 
 const props = defineProps<{ active?: boolean }>();
 const session = useSessionStore();
@@ -57,6 +61,29 @@ const acting = ref(false);
 const alliancePickOpen = ref(false);
 const allianceOptions = ref<MerchantAllianceItem[]>([]);
 const pendingEarnPay = ref(0);
+
+/** 本机最近核销记录：连续扫十几单后，店员要能回看刚才扫了什么。 */
+type RecentRecord = {
+  id: number;
+  kind: 'redeem' | 'earn';
+  title: string;
+  detail: string;
+  at: string;
+};
+const recentOpen = ref(false);
+const recent = ref<RecentRecord[]>([]);
+let recordSeq = 0;
+
+function clockText() {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function pushRecord(rec: Omit<RecentRecord, 'id' | 'at'>) {
+  recordSeq += 1;
+  recent.value = [{ ...rec, id: recordSeq, at: clockText() }, ...recent.value].slice(0, 5);
+}
 
 async function prepare() {
   loading.value = true;
@@ -228,6 +255,11 @@ async function confirmRedeem() {
     redeemKey.value = '';
     drawer.value = false;
     memberOpen.value = false;
+    pushRecord({
+      kind: 'redeem',
+      title: coupon.value?.templateName || '代金券',
+      detail: `实付 ¥${pay} · 面额 ¥${coupon.value?.faceValue ?? 0}`,
+    });
     markSuccess('核销成功');
     promptSubscribe('redeem');
   } catch (error) {
@@ -243,6 +275,7 @@ function markSuccess(hint: string) {
   burst.value = true;
   if (hint.includes('核销')) todayRedemptions.value += 1;
   buzz();
+  playDing();
 }
 
 async function onRedeemOwned(row: MemberDeskCoupon) {
@@ -331,10 +364,16 @@ async function submitEarn(allianceId: number, allianceName?: string) {
       return;
     }
     todayPoints.value += outcome.points;
+    const memberName = desk.value.member.name;
     await refreshDesk();
     earnAmount.value = '';
     pendingEarnPay.value = 0;
     alliancePickOpen.value = false;
+    pushRecord({
+      kind: 'earn',
+      title: memberName,
+      detail: `消费 ¥${pay} · +${outcome.points} 分`,
+    });
     const tag = outcome.allianceName || allianceName || '';
     markSuccess(tag ? `已发积分 +${outcome.points} [${tag}]` : `已发积分 +${outcome.points}`);
     promptSubscribe('redeem');
@@ -383,7 +422,10 @@ watch(() => deskStore.pull, () => { if (props.active) prepare(); });
 watch(
   () => props.active,
   (on) => {
-    if (!on) return;
+    if (!on) {
+      disposeDing();
+      return;
+    }
     session.hydrate();
     prepare();
   },
@@ -417,7 +459,9 @@ watch(
 
       <view class="scan-acts">
         <view class="act" @tap="mockOpen = true">手输码</view>
-        <view class="act" @tap="scan">开灯扫码</view>
+        <view class="act" @tap="recentOpen = true">
+          核销记录{{ recent.length ? ` (${recent.length})` : '' }}
+        </view>
       </view>
 
       <view v-if="errorText" class="fail">{{ errorText }}</view>
@@ -449,6 +493,19 @@ watch(
       <button class="sheet-go" hover-class="press" :loading="scanning" @tap="submitMock">确认</button>
     </slide-sheet>
 
+    <slide-sheet :visible="recentOpen" @close="recentOpen = false">
+      <view class="sheet__title">最近核销</view>
+      <view class="meta">只保留本机最近 5 笔，退出小程序后清空</view>
+      <view v-if="!recent.length" class="empty">今天还没有核销记录</view>
+      <view v-for="item in recent" :key="item.id" class="coupon">
+        <view>
+          <view class="coupon__n">{{ item.title }}</view>
+          <view class="coupon__d">{{ item.detail }}</view>
+        </view>
+        <text class="coupon__act">{{ item.at }}</text>
+      </view>
+    </slide-sheet>
+
     <slide-sheet :visible="drawer" @close="drawer = false">
       <view class="sheet__title">{{ coupon?.templateName || '代金券' }}</view>
       <view class="face">¥{{ coupon?.faceValue }}</view>
@@ -470,6 +527,15 @@ watch(
           <view class="row">
             <input v-model="earnAmount" class="field flex" type="digit" placeholder="消费金额（元）" />
             <button class="mini-go" :loading="earning" @tap="onEarn">发放</button>
+          </view>
+          <view class="quick-amt">
+            <text
+              v-for="preset in AMOUNT_PRESETS"
+              :key="preset"
+              class="chip"
+              :class="{ on: earnAmount === String(preset) }"
+              @tap="earnAmount = String(preset)"
+            >¥{{ preset }}</text>
           </view>
         </view>
 
@@ -618,4 +684,10 @@ watch(
 .coupon__d { margin-top: 4rpx; font-size: 22rpx; color: #8a9aa3; }
 .coupon__act { color: #009784; font-weight: 800; font-size: 24rpx; flex-shrink: 0; }
 .empty { color: #8a9aa3; font-size: 24rpx; padding: 8rpx 0 4rpx; }
+.quick-amt { display: flex; gap: 12rpx; margin-top: 14rpx; flex-wrap: wrap; }
+.chip {
+  padding: 10rpx 24rpx; border-radius: 999rpx; background: #f1f5f7;
+  color: #33454f; font-size: 24rpx; font-weight: 700; border: 1px solid #eaf0f2;
+}
+.chip.on { background: #e8fbf7; color: #00766a; border-color: #00d6b2; }
 </style>

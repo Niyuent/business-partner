@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { getCurrentInstance, nextTick, ref, watch } from 'vue';
+import { computed, getCurrentInstance, nextTick, ref, watch } from 'vue';
 import { useSessionStore } from '@/stores/session';
 import { fetchMemberAlliances, type AllianceGroup } from '@/services/galaxy';
 import {
@@ -23,6 +23,8 @@ const QR_CANVAS_ID = 'qrHome';
 const QR_REFRESH_LEAD = 15;
 /** 切回本面板 30 秒内的重复激活不重新拉全量数据。 */
 const SILENT_WINDOW_MS = 30_000;
+/** 新手引导只在用户真正「零资产」时出现，关掉后不再打扰。 */
+const GUIDE_KEY = 'mini_guide_dismissed';
 
 const props = defineProps<{ active?: boolean }>();
 const session = useSessionStore();
@@ -33,11 +35,39 @@ const nickname = ref('');
 const balance = ref(0);
 const pointAccounts = ref<AlliancePointAccount[]>([]);
 const unusedCoupons = ref(0);
+/** null = 已用券数据还没就绪（不能当成 0，否则会误判新用户） */
+const usedCoupons = ref<number | null>(null);
 const userId = ref(0);
+const memberAvatar = ref('');
 const qrSrc = ref('');
 const qrCountdown = ref(0);
 const alliances = ref<AllianceGroup[]>([]);
 const allianceHint = ref('');
+const totalEarned = ref(0);
+const guideDismissed = ref(!!uni.getStorageSync(GUIDE_KEY));
+
+/** 成长标签：用真实累计获得积分分级，不承诺任何权益，只做身份感。 */
+const levelText = computed(() => {
+  const earned = totalEarned.value;
+  if (earned >= 2000) return '老友';
+  if (earned >= 500) return '熟客';
+  if (earned >= 1) return '常客';
+  return '新会员';
+});
+
+/** 三个数字都为「确定的 0」才算新用户；任一未就绪就不弹引导，避免误伤老用户。 */
+const isNewbie = computed(
+  () =>
+    !loading.value &&
+    balance.value === 0 &&
+    unusedCoupons.value === 0 &&
+    usedCoupons.value === 0,
+);
+
+function dismissGuide() {
+  guideDismissed.value = true;
+  uni.setStorageSync(GUIDE_KEY, 1);
+}
 
 let qrTimer: ReturnType<typeof setInterval> | undefined;
 let ticketExpiresAt = 0;
@@ -53,6 +83,7 @@ async function load(silent = false) {
     ]);
     rememberMember(me.id);
     nickname.value = me.nickname || session.profileName || '会员';
+    memberAvatar.value = me.avatar || '';
     userId.value = me.id;
     pointAccounts.value = account.accounts?.length
       ? account.accounts
@@ -74,8 +105,16 @@ async function load(silent = false) {
       pointAccounts.value.reduce((s, a) => s + a.balance, 0) ??
       account.summary?.available ??
       account.account.balance;
-    await useWalletStore().warm('UNUSED').catch(() => undefined);
-    unusedCoupons.value = useWalletStore().snapshot('UNUSED').total || 0;
+    totalEarned.value = pointAccounts.value.reduce((sum, item) => sum + (item.totalEarned || 0), 0);
+    await Promise.all([
+      useWalletStore().warm('UNUSED'),
+      useWalletStore().warm('USED'),
+    ]).catch(() => undefined);
+    const unusedSnap = useWalletStore().snapshot('UNUSED');
+    const usedSnap = useWalletStore().snapshot('USED');
+    unusedCoupons.value = unusedSnap.total || 0;
+    // ready=false 说明这一路没拉成功，宁可显示「—」也不能冒充 0
+    usedCoupons.value = usedSnap.ready ? usedSnap.total : null;
     useMallStore().warm().catch(() => undefined);
     loadAlliancesPreview();
     lastLoadedAt = Date.now();
@@ -207,9 +246,15 @@ watch(
     </view>
     <view v-else class="mem">
       <view class="user-row">
-        <view class="avatar">{{ nickname.slice(0, 1) }}</view>
+        <image
+          v-if="memberAvatar || session.avatar"
+          class="avatar avatar--img"
+          :src="memberAvatar || session.avatar"
+          mode="aspectFill"
+        />
+        <view v-else class="avatar">{{ nickname.slice(0, 1) }}</view>
         <text class="nm">{{ nickname }}</text>
-        <view class="lv">会员</view>
+        <view class="lv">{{ levelText }}</view>
       </view>
       <view class="qr-wrap">
         <image v-if="qrSrc" class="qr-canvas" :src="qrSrc" mode="aspectFit" />
@@ -258,14 +303,43 @@ watch(
         </view>
         <view class="div" />
         <view class="p">
-          <view class="v">—</view>
-          <view class="l">已省</view>
+          <view class="v">{{ usedCoupons ?? '—' }}</view>
+          <view class="l">已用券</view>
         </view>
       </view>
       <view class="acts">
         <button class="btn-ghost" hover-class="press" @tap="goPoints">积分明细</button>
         <button class="btn-primary" hover-class="press" @tap="goMall">去兑换</button>
       </view>
+    </view>
+
+    <view v-if="isNewbie && !guideDismissed" class="card guide">
+      <view class="guide__hd">
+        <text class="guide__t">三步玩转商盟</text>
+        <text class="guide__x" @tap="dismissGuide">关闭</text>
+      </view>
+      <view class="guide__step">
+        <text class="guide__i">1</text>
+        <view class="guide__body">
+          <text class="guide__n">到联盟商家消费</text>
+          <text class="guide__d">结账时出示上面这张会员码，店员扫一下就登记好了</text>
+        </view>
+      </view>
+      <view class="guide__step">
+        <text class="guide__i">2</text>
+        <view class="guide__body">
+          <text class="guide__n">自动攒积分</text>
+          <text class="guide__d">消费金额直接折算积分，不用额外操作</text>
+        </view>
+      </view>
+      <view class="guide__step">
+        <text class="guide__i">3</text>
+        <view class="guide__body">
+          <text class="guide__n">积分换代金券</text>
+          <text class="guide__d">在积分商城换券，下次到店直接抵钱</text>
+        </view>
+      </view>
+      <button class="guide__btn" hover-class="press" @tap="dismissGuide">知道了，开始用</button>
     </view>
 
     <view class="card alliance" hover-class="press" @tap="goAlliance">
@@ -395,6 +469,24 @@ watch(
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .alliance-empty { margin-top: 16rpx; color: #8a9aa3; font-size: 24rpx; line-height: 1.5; }
+.avatar--img { padding: 0; }
+.guide__hd { display: flex; align-items: center; justify-content: space-between; }
+.guide__t { font-size: 30rpx; font-weight: 800; color: #0e1f26; }
+.guide__x { color: #8a9aa3; font-size: 24rpx; padding: 4rpx 8rpx; }
+.guide__step { display: flex; align-items: flex-start; gap: 16rpx; margin-top: 20rpx; }
+.guide__i {
+  width: 44rpx; height: 44rpx; border-radius: 999rpx; flex-shrink: 0;
+  background: #e8fbf7; color: #00766a; font-size: 24rpx; font-weight: 800;
+  display: flex; align-items: center; justify-content: center;
+}
+.guide__body { flex: 1; min-width: 0; }
+.guide__n { display: block; font-size: 26rpx; font-weight: 700; color: #0e1f26; }
+.guide__d { display: block; margin-top: 4rpx; font-size: 22rpx; color: #8a9aa3; line-height: 1.45; }
+.guide__btn {
+  margin-top: 24rpx; height: 76rpx; line-height: 76rpx; border-radius: 999rpx;
+  background: linear-gradient(135deg, #00d6b2, #19a7f8); color: #fff;
+  font-size: 26rpx; font-weight: 700; margin-bottom: 0;
+}
 .skel { margin: -48rpx 32rpx 24rpx; height: 720rpx; border-radius: 48rpx; background: #e2eaee; }
 .fail {
   margin: -48rpx 32rpx 24rpx; padding: 48rpx; background: #fff; border-radius: 48rpx;

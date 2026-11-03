@@ -58,6 +58,8 @@ export interface CouponTemplate {
   thresholdAmount: number;
   pointsCost: number;
   remainingStock: number;
+  /** 每人限兑张数，0 = 不限（后端 /h5/coupon-templates 已返回） */
+  perUserLimit?: number;
   ownerType?: 'MAIN_COUPON' | 'SUB_COUPON';
   allianceId?: number;
   requiresMainPoints?: boolean;
@@ -70,6 +72,8 @@ export interface CouponCard {
   name: string;
   subtitle: string;
   faceValue: number;
+  /** 券所属联盟名（后端补的，用于卡包显示「在哪家用」） */
+  allianceName?: string | null;
   expireAt: string;
 }
 

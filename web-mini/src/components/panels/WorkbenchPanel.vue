@@ -51,6 +51,20 @@ const kpiRedeem = computed(() => desk.value?.today.redemptions ?? 0);
 const healthScore = computed(() => (finance.value?.has_data ? finance.value.score : null));
 const cashMonths = computed(() => finance.value?.cash_months ?? null);
 
+/** 今日日期（本地时区），摘要卡用真实日期而不是固定文案。 */
+const todayText = computed(() => {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+});
+
+/** 每笔核销平均发分：核销为 0 时返回 null，模板不渲染，避免除零显示 0 或 NaN。 */
+const avgPoints = computed(() => {
+  const n = kpiRedeem.value;
+  if (!n) return null;
+  return Math.round(kpiPoints.value / n);
+});
+
 function applyCard(card: WorkbenchCard) {
   desk.value = {
     greeting: card.greeting,
@@ -279,31 +293,40 @@ watch(
       </view>
 
       <view class="section">
-        <view class="section__title">AI 待办</view>
-        <text class="more">按紧急度</text>
+        <view class="section__title">经营待办</view>
       </view>
       <view class="card">
-        <view class="todo" @tap="goVerify">
-          <view class="ico warn">核</view>
+        <view v-if="finance && !finance.has_data" class="todo" @tap="guideFinance">
+          <view class="ico warn">补</view>
           <view class="main">
-            <view class="t">继续扫码核销</view>
-            <view class="d">今日已完成 {{ kpiRedeem }} 笔</view>
+            <view class="t">补充经营流水</view>
+            <view class="d">近 30 天没算到流水，健康分暂时给不出</view>
           </view>
-          <text class="act">去核销</text>
+          <text class="act">去补</text>
         </view>
-        <view class="todo" @tap="goAi">
-          <view class="ico ai">问</view>
+        <view v-else-if="finance && finance.has_data" class="todo" @tap="goAi">
+          <view class="ico ai">诊</view>
           <view class="main">
-            <view class="t">问小Z 今日经营</view>
-            <view class="d">{{ briefSource === 'zero' ? 'Zero 已接通' : '本地摘要可用' }}</view>
+            <view class="t">
+              健康分 {{ healthScore }}<text v-if="cashMonths != null"> · 现金支撑 {{ cashMonths }} 月</text>
+            </view>
+            <view class="d">近 30 天经营诊断，问小Z 要改进建议</view>
           </view>
-          <text class="act">去问</text>
+          <text class="act">看建议</text>
+        </view>
+        <view class="todo" @tap="goVerify">
+          <view class="ico muted">核</view>
+          <view class="main">
+            <view class="t">今日已核销 {{ kpiRedeem }} 笔</view>
+            <view class="d">{{ kpiRedeem > 0 ? '继续扫下一张券' : '今天还没开单，点这里开始核销' }}</view>
+          </view>
+          <text class="act">{{ kpiRedeem > 0 ? '去核销' : '开单' }}</text>
         </view>
         <view class="todo" @tap="inviteOpen = true">
           <view class="ico invite">邀</view>
           <view class="main">
             <view class="t">邀请同行入驻</view>
-            <view class="d">分享申请链接给其他老板</view>
+            <view class="d">对方入驻开单后，你的联盟多一家店</view>
           </view>
           <text class="act">邀请</text>
         </view>
@@ -316,8 +339,10 @@ watch(
         <view class="todo">
           <view class="ico muted">汇</view>
           <view class="main">
-            <view class="t">核销 {{ kpiRedeem }} · 发积分 {{ kpiPoints }}</view>
-            <view class="d">明细流水接口就绪后展示逐笔</view>
+            <view class="t">核销 {{ kpiRedeem }} 笔 · 发积分 {{ kpiPoints }} 分</view>
+            <view class="d">
+              {{ todayText }} 累计<text v-if="avgPoints != null"> · 每笔核销平均 {{ avgPoints }} 分</text>
+            </view>
           </view>
         </view>
       </view>
