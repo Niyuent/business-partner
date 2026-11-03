@@ -1,12 +1,20 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  AllianceRole,
+  CouponOwnerType,
   CouponSource,
   CouponTemplateStatus,
   ExpireMode,
   MerchantType,
+  OrderSource,
+  OrderStatus,
+  OrderType,
   PointTxnType,
   Prisma,
 } from '@prisma/client';
+
+/** 历史数据默认挂靠的星链商盟；新用户开户兜底 */
+const DEFAULT_ALLIANCE_ID = 1;
 import { BizException, ReasonCode } from '../../common/exceptions/biz.exception';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../audit-log/audit.service';
@@ -54,7 +62,11 @@ export interface FifoDeduction {
   txnId: number;
   amount: number;
   expireAt: Date | null;
+  sourceRole?: AllianceRole | null;
 }
+
+/** 兑换扣减策略：附属券只吃 MAIN；主体券优先吃 SUB 再吃 MAIN */
+type ExchangeConsumePolicy = 'MAIN_ONLY' | 'SUB_FIRST';
 
 /** S3.3：积分过期清零（手动触发 / 定时任务共用）的入参 */
 export interface PointsExpireOptions {
@@ -184,13 +196,21 @@ export class PointService {
   async accountDetail(userId: number, user: JwtPayload) {
     await this.assertUserVisible(userId, user);
 
-    const account = await this.prisma.pointAccount.findUnique({
+    const allAccounts = await this.prisma.pointAccount.findMany({
       where: { userId },
-      include: { user: { select: { id: true, nickname: true, phone: true, status: true } } },
+      orderBy: { allianceId: 'asc' },
+      include: {
+        user: { select: { id: true, nickname: true, phone: true, status: true } },
+        alliance: { select: { id: true, name: true } },
+      },
     });
-    if (!account) {
+    if (!allAccounts.length) {
       throw BizException.notFound(ReasonCode.POINT_ACCOUNT_NOT_FOUND, `用户 #${userId} 还没有积分账户`);
     }
+
+    // 兼容旧前端：主账户优先星链商盟，否则取第一个
+    const account =
+      allAccounts.find((a) => a.allianceId === DEFAULT_ALLIANCE_ID) ?? allAccounts[0];
 
     const now = new Date();
     const soon = new Date(now.getTime() + EXPIRING_SOON_DAYS * 24 * 3600 * 1000);
@@ -207,6 +227,8 @@ export class PointService {
         storeId: true,
         createdAt: true,
         remark: true,
+        allianceId: true,
+        sourceRole: true,
       },
     });
 
@@ -218,11 +240,26 @@ export class PointService {
 
     const alive = batches.filter((b) => !b.expireAt || b.expireAt > now);
     const expired = batches.filter((b) => b.expireAt && b.expireAt <= now);
+    const totalBalance = allAccounts.reduce((s, a) => s + a.balance, 0);
+    /** 主体发分（含历史 sourceRole 为空）→ 通用积分；附属发分 → 专属积分 */
+    const roleOf = (role: AllianceRole | null | undefined) =>
+      role === AllianceRole.SUB ? 'SUB' : 'MAIN';
+    const sumByRole = (rows: typeof alive, role: 'MAIN' | 'SUB') =>
+      rows.filter((b) => roleOf(b.sourceRole) === role).reduce((s, b) => s + b.remainingAmount, 0);
+    const mainPoints = sumByRole(alive, 'MAIN');
+    const subPoints = sumByRole(alive, 'SUB');
+    const lastEarn = await this.prisma.pointTransaction.findFirst({
+      where: { userId, type: PointTxnType.EARN },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { allianceId: true },
+    });
 
     return {
       account: {
         id: account.id,
         userId: account.userId,
+        allianceId: account.allianceId,
+        allianceName: account.alliance?.name ?? null,
         userName: account.user?.nickname ?? null,
         userPhone: account.user?.phone ?? null,
         balance: account.balance,
@@ -231,10 +268,55 @@ export class PointService {
         totalExpired: account.totalExpired,
         version: account.version,
         updatedAt: account.updatedAt,
+        /** 主账户视角的通用/专属可用积分（未过期批次） */
+        mainPoints: sumByRole(
+          alive.filter((b) => b.allianceId === account.allianceId),
+          'MAIN',
+        ),
+        subPoints: sumByRole(
+          alive.filter((b) => b.allianceId === account.allianceId),
+          'SUB',
+        ),
+        main_points: sumByRole(
+          alive.filter((b) => b.allianceId === account.allianceId),
+          'MAIN',
+        ),
+        sub_points: sumByRole(
+          alive.filter((b) => b.allianceId === account.allianceId),
+          'SUB',
+        ),
       },
+      /** 按联盟分组的全部积分账户（C 端多联盟余额展示） */
+      accounts: allAccounts.map((a) => {
+        const poolAlive = alive.filter((b) => b.allianceId === a.allianceId);
+        const main = sumByRole(poolAlive, 'MAIN');
+        const sub = sumByRole(poolAlive, 'SUB');
+        return {
+          accountId: a.id,
+          allianceId: a.allianceId,
+          allianceName: a.alliance?.name ?? `联盟#${a.allianceId}`,
+          balance: a.balance,
+          totalEarned: a.totalEarned,
+          totalSpent: a.totalSpent,
+          available: poolAlive.reduce((s, b) => s + b.remainingAmount, 0),
+          mainPoints: main,
+          subPoints: sub,
+          main_points: main,
+          sub_points: sub,
+        };
+      }),
+      /** 最近一次获得积分的联盟，供商城 Tab 默认选中 */
+      lastEarnAllianceId: lastEarn?.allianceId ?? account.allianceId,
       summary: {
         // 能花的（未过期批次剩余之和）——与 balance 的差异就是「待过期任务清理的历史批次」
         available: alive.reduce((s, b) => s + b.remainingAmount, 0),
+        /** 各联盟余额合计，兼容只认单一 balance 的旧 UI */
+        totalBalance,
+        /** 全联盟合计：主体发分=通用积分，附属发分=专属积分 */
+        mainPoints,
+        subPoints,
+        main_points: mainPoints,
+        sub_points: subPoints,
         expiringSoon: alive
           .filter((b) => b.expireAt && b.expireAt <= soon)
           .reduce((s, b) => s + b.remainingAmount, 0),
@@ -249,6 +331,9 @@ export class PointService {
         expireAt: b.expireAt,
         // 已过期 / 未过期：前端据此标灰
         usable: !b.expireAt || b.expireAt > now,
+        allianceId: b.allianceId,
+        sourceRole: b.sourceRole,
+        pointKind: roleOf(b.sourceRole) === 'SUB' ? 'EXCLUSIVE' : 'UNIVERSAL',
         merchantId: b.merchantId,
         merchantName: b.merchantId ? merchantMap.get(b.merchantId) ?? null : null,
         storeId: b.storeId,
@@ -298,7 +383,10 @@ export class PointService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (query.page - 1) * query.pageSize,
         take: query.pageSize,
-        include: { user: { select: { id: true, nickname: true, phone: true } } },
+        include: {
+          user: { select: { id: true, nickname: true, phone: true } },
+          alliance: { select: { id: true, name: true } },
+        },
       }),
       this.prisma.pointTransaction.count({ where }),
     ]);
@@ -330,6 +418,9 @@ export class PointService {
         remainingAmount: r.remainingAmount,
         balanceAfter: r.balanceAfter,
         expireAt: r.expireAt,
+        allianceId: r.allianceId,
+        allianceName: r.alliance?.name ?? null,
+        sourceRole: r.sourceRole,
         merchantId: r.merchantId,
         merchantName: r.merchantId ? merchantMap.get(r.merchantId) ?? null : null,
         storeId: r.storeId,
@@ -386,7 +477,15 @@ export class PointService {
       while (true) {
         const batch = await this.prisma.pointTransaction.findMany({
           where: { type: PointTxnType.EARN, remainingAmount: { gt: 0 }, expireAt: { lt: now } },
-          select: { id: true, userId: true, merchantId: true, storeId: true, remainingAmount: true },
+          select: {
+            id: true,
+            userId: true,
+            allianceId: true,
+            accountId: true,
+            merchantId: true,
+            storeId: true,
+            remainingAmount: true,
+          },
           orderBy: { expireAt: 'asc' },
           take: 500,
         });
@@ -445,22 +544,31 @@ export class PointService {
    * 返回本批实际处理的批次数与过期总积分。
    */
   private async expireBatch(
-    batch: Array<{ id: number; userId: number; merchantId: number | null; storeId: number | null; remainingAmount: number }>,
+    batch: Array<{
+      id: number;
+      userId: number;
+      allianceId: number;
+      accountId: number;
+      merchantId: number | null;
+      storeId: number | null;
+      remainingAmount: number;
+    }>,
     opts: PointsExpireOptions,
   ): Promise<{ count: number; amount: number }> {
     return this.prisma.$transaction(async (tx) => {
-      const byUser = new Map<number, typeof batch>();
+      // 按积分账户（userId+allianceId）聚合，避免跨池扣错
+      const byAccount = new Map<number, typeof batch>();
       for (const r of batch) {
-        const arr = byUser.get(r.userId);
+        const arr = byAccount.get(r.accountId);
         if (arr) arr.push(r);
-        else byUser.set(r.userId, [r]);
+        else byAccount.set(r.accountId, [r]);
       }
 
       let count = 0;
       let amount = 0;
       const expireRows: Array<Prisma.PointTransactionCreateManyInput> = [];
-      for (const [userId, rows] of byUser) {
-        const acct = await tx.pointAccount.findUnique({ where: { userId } });
+      for (const [accountId, rows] of byAccount) {
+        const acct = await tx.pointAccount.findUnique({ where: { id: accountId } });
         if (!acct) continue;
         let curBalance = acct.balance;
         let userExpired = 0;
@@ -474,8 +582,9 @@ export class PointService {
           curBalance -= r.remainingAmount;
           userExpired += r.remainingAmount;
           expireRows.push({
-            userId,
+            userId: r.userId,
             accountId: acct.id,
+            allianceId: r.allianceId,
             type: PointTxnType.EXPIRE,
             amount: -r.remainingAmount,
             remainingAmount: 0,
@@ -492,7 +601,7 @@ export class PointService {
         }
         if (userExpired > 0) {
           const affected = await tx.$executeRaw(
-            Prisma.sql`UPDATE point_accounts SET balance = balance - ${userExpired}, totalExpired = totalExpired + ${userExpired}, version = version + 1 WHERE userId = ${userId} AND version = ${acct.version}`,
+            Prisma.sql`UPDATE point_accounts SET balance = balance - ${userExpired}, totalExpired = totalExpired + ${userExpired}, version = version + 1 WHERE id = ${acct.id} AND version = ${acct.version}`,
           );
           if (affected === 0) throw new ConcurrentSignal();
           amount += userExpired;
@@ -507,13 +616,39 @@ export class PointService {
   // ---------------------------------------------------------------- 消费录单送积分
 
   /**
-   * 消费录单送积分（内部接口，S3.4 订单模块复用同一实现）
+   * 消费录单送积分（多联盟）
    *
-   * 流程：解析归属（商家 / 门店）→ 取积分规则（商家级优先，其次平台级）→ 算积分 →
-   * 事务内写 EARN 批次 + 账户版本更新（乐观锁，冲突重试 3 次）→ 审计。
+   * 流程：校验 allianceId → 解析商家/门店 → 校验商家属于该联盟 → 取联盟规则 →
+   * 事务内写 EARN（带 allianceId / sourceRole）+ 按 (userId, allianceId) 账户乐观锁。
+   * 幂等：requestId 与 allianceId 组合进订单号；同订单只送一次。
    */
   async earn(dto: EarnPointsDto, user: JwtPayload, ip?: string, ua?: string) {
+    if (!dto.allianceId || dto.allianceId < 1) {
+      throw BizException.badRequest(ReasonCode.ALLIANCE_ID_REQUIRED, '发分必须指定 allianceId');
+    }
+    const allianceId = dto.allianceId;
+
+    const alliance = await this.prisma.alliance.findUnique({
+      where: { id: allianceId },
+      select: { id: true, name: true },
+    });
+    if (!alliance) {
+      throw BizException.notFound(ReasonCode.ALLIANCE_NOT_FOUND, `联盟 #${allianceId} 不存在`);
+    }
+
     const { merchantId, storeId } = await this.resolveMerchantStore(dto, user);
+
+    const membership = await this.prisma.merchantAlliance.findUnique({
+      where: { merchantId_allianceId: { merchantId, allianceId } },
+      select: { role: true },
+    });
+    if (!membership) {
+      throw BizException.forbidden(
+        ReasonCode.MERCHANT_NOT_IN_ALLIANCE,
+        `商家 #${merchantId} 不属于联盟「${alliance.name}」`,
+      );
+    }
+    const sourceRole = membership.role;
 
     const target = await this.prisma.user.findUnique({
       where: { id: dto.userId },
@@ -523,28 +658,38 @@ export class PointService {
       throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, `用户 #${dto.userId} 不存在`);
     }
 
-    const rule = await this.resolveRule(merchantId);
-    const order = await this.resolveOrder(dto);
-    // 消费送积分**必须挂订单**：幂等唯一索引是 (relatedOrderId, type)，
-    // 没有订单就没有幂等键，重复录单会静默翻倍——宁可拒绝，也不留「双倍积分」的口子。
-    // 纯人工调整请走 POST /points/adjust。
-    if (!order) {
-      throw BizException.badRequest(
-        ReasonCode.ORDER_ID_REQUIRED,
-        '消费录单送积分必须带 orderId 或 orderNo（一单只送一次积分靠它做幂等键）；人工调整请走 POST /points/adjust',
-      );
-    }
-
+    const rule = await this.resolveRule(allianceId, merchantId);
     const amount = Number(dto.amount);
+    // requestId 与 allianceId 组合幂等：同 requestId 换联盟视为不同请求
+    const idempotentKey = dto.requestId
+      ? `a${allianceId}-${dto.requestId}`.slice(0, 32)
+      : undefined;
+    let order = await this.resolveOrder(dto);
+    if (!order) {
+      order = await this.ensureScanOrder({
+        userId: dto.userId,
+        amount,
+        merchantId,
+        storeId,
+        requestId: idempotentKey ?? dto.requestId,
+        orderNo: dto.orderNo,
+        remark: dto.remark,
+      });
+    }
     const minAmount = Number(rule.minAmount);
-    // 未达起送金额：这是**业务规则**不是错误——不写流水、不报错，明确返回「本次不送分」
     if (amount < minAmount) {
       return {
         earned: false,
         points: 0,
+        allianceId,
         reasonCode: 'BELOW_MIN_AMOUNT',
         message: `消费 ${amount} 元未达起送金额 ${minAmount} 元，本次不送积分`,
-        rule: { merchantId: rule.merchantId, earnRatio: Number(rule.earnRatio), minAmount },
+        rule: {
+          allianceId: rule.allianceId,
+          merchantId: rule.merchantId,
+          earnRatio: Number(rule.earnRatio),
+          minAmount,
+        },
       };
     }
     const points = Math.floor(amount * Number(rule.earnRatio));
@@ -552,9 +697,15 @@ export class PointService {
       return {
         earned: false,
         points: 0,
+        allianceId,
         reasonCode: 'POINTS_ZERO',
         message: `按规则折算后积分为 0（金额 ${amount} × 比例 ${Number(rule.earnRatio)}）`,
-        rule: { merchantId: rule.merchantId, earnRatio: Number(rule.earnRatio), minAmount },
+        rule: {
+          allianceId: rule.allianceId,
+          merchantId: rule.merchantId,
+          earnRatio: Number(rule.earnRatio),
+          minAmount,
+        },
       };
     }
 
@@ -565,7 +716,6 @@ export class PointService {
     for (let attempt = 1; attempt <= MAX_RETRY; attempt++) {
       try {
         return await this.prisma.$transaction(async (tx) => {
-          // 幂等：同一订单只送一次。先查（友好报错）+ 唯一索引兜底（并发时兜住）
           if (order) {
             const exist = await tx.pointTransaction.findFirst({
               where: { relatedOrderId: order.id, type: PointTxnType.EARN },
@@ -579,30 +729,30 @@ export class PointService {
             }
           }
 
-          const account = await this.ensureAccount(tx, dto.userId);
+          const account = await this.ensureAccount(tx, dto.userId, allianceId);
           const balanceAfter = account.balance + points;
 
           const txn = await tx.pointTransaction.create({
             data: {
               userId: dto.userId,
               accountId: account.id,
+              allianceId,
               type: PointTxnType.EARN,
               amount: points,
-              // 新批次的剩余量 = 本次获得量，后续被 FIFO 消耗
               remainingAmount: points,
               balanceAfter,
               expireAt,
               relatedOrderId: order?.id ?? null,
               merchantId,
+              sourceRole,
               storeId: storeId ?? null,
               operatorId: user.sub,
-              remark: dto.remark ?? '消费送积分',
+              remark: dto.remark ?? `消费送积分·${alliance.name}`,
             },
           });
 
-          // 乐观锁：version 对不上说明有人抢先改了 → 抛内部信号整事务重跑
           const affected = await tx.$executeRaw(
-            Prisma.sql`UPDATE point_accounts SET balance = balance + ${points}, totalEarned = totalEarned + ${points}, version = version + 1 WHERE userId = ${dto.userId} AND version = ${account.version}`,
+            Prisma.sql`UPDATE point_accounts SET balance = balance + ${points}, totalEarned = totalEarned + ${points}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
           );
           if (affected === 0) throw new ConcurrentSignal();
 
@@ -614,8 +764,16 @@ export class PointService {
               action: ACTION.earn,
               targetType: 'point_account',
               targetId: account.id,
-              before: { userId: dto.userId, balance: account.balance, version: account.version },
-              after: { balance: balanceAfter, points, expireAt, orderId: order?.id ?? null, transactionId: txn.id },
+              before: { userId: dto.userId, allianceId, balance: account.balance, version: account.version },
+              after: {
+                balance: balanceAfter,
+                points,
+                allianceId,
+                sourceRole,
+                expireAt,
+                orderId: order?.id ?? null,
+                transactionId: txn.id,
+              },
               ip,
               userAgent: ua,
             },
@@ -625,32 +783,35 @@ export class PointService {
           return {
             earned: true,
             points,
+            allianceId,
+            allianceName: alliance.name,
+            sourceRole,
             transactionId: txn.id,
             expireAt,
             balance: balanceAfter,
             accountId: account.id,
-            rule: { merchantId: rule.merchantId, earnRatio: Number(rule.earnRatio), minAmount },
+            rule: {
+              allianceId: rule.allianceId,
+              merchantId: rule.merchantId,
+              earnRatio: Number(rule.earnRatio),
+              minAmount,
+            },
           };
         });
       } catch (e) {
         lastErr = e;
-        // 乐观锁冲突 **与** MySQL 瞬时死锁（1213）/ 锁等待超时（1205）都重试：
-        // 两个并发事务对同一用户的批次行 + 账户行加锁顺序交错时会触发死锁，这是可重试的瞬时错误，
-        // 不重试就会把「用户正常录单」变成 500 —— 比冲突本身严重得多。
         if (e instanceof ConcurrentSignal || isTransientLockError(e)) {
           if (attempt === MAX_RETRY) break;
           await sleep(20 * attempt + Math.floor(Math.random() * 20));
           continue;
         }
         if (isEarnOrderUniqueViolation(e)) {
-          // **精确**命中「同一订单只送一次」的唯一索引 uniq_point_earn_order(relatedOrderId, type)
           throw BizException.conflict(
             ReasonCode.ORDER_POINTS_ALREADY_EARNED,
             `订单 #${order?.id ?? '-'}（${order?.orderNo ?? '-'}）已送过积分，不能重复送`,
           );
         }
         if (isUniqueViolation(e)) {
-          // 其它唯一键冲突（可能是并发创建的瞬时冲突）：重试，仍失败抛原始错误，避免误报为业务冲突
           if (attempt === MAX_RETRY) throw e;
           await sleep(20 * attempt + Math.floor(Math.random() * 20));
           continue;
@@ -658,6 +819,7 @@ export class PointService {
         throw e;
       }
     }
+    void lastErr;
     throw BizException.conflict(
       ReasonCode.CONCURRENT_UPDATE,
       `积分账户并发更新冲突，已重试 ${MAX_RETRY} 次仍未成功，请稍后重试`,
@@ -694,7 +856,8 @@ export class PointService {
     for (let attempt = 1; attempt <= MAX_RETRY; attempt++) {
       try {
         return await this.prisma.$transaction(async (tx) => {
-          const account = await this.ensureAccount(tx, dto.userId);
+          const allianceId = DEFAULT_ALLIANCE_ID;
+          const account = await this.ensureAccount(tx, dto.userId, allianceId);
 
           let expireAt: Date | null = null;
           let deductions: FifoDeduction[] = [];
@@ -702,12 +865,12 @@ export class PointService {
             if (dto.expireAt) {
               expireAt = new Date(dto.expireAt);
             } else {
-              const rule = await this.resolveRule(null);
+              const rule = await this.resolveRule(allianceId, null);
               expireAt = this.computeExpireAt(rule, now);
             }
           } else {
             // 扣减：按 FIFO 吃掉最快过期的批次，够不够由批次说话（不看账户余额）
-            deductions = await this.consumeFifo(tx, dto.userId, points, now);
+            deductions = await this.consumeFifo(tx, dto.userId, allianceId, points, now);
           }
 
           const balanceAfter = isAdd ? account.balance + points : account.balance - points;
@@ -722,6 +885,7 @@ export class PointService {
             data: {
               userId: dto.userId,
               accountId: account.id,
+              allianceId,
               type: PointTxnType.ADJUST,
               amount: isAdd ? points : -points,
               // 正向调整是「新批次」可被后续 FIFO 消耗；负向调整本身不是批次，remaining=0
@@ -735,10 +899,10 @@ export class PointService {
 
           const affected = isAdd
             ? await tx.$executeRaw(
-                Prisma.sql`UPDATE point_accounts SET balance = balance + ${points}, totalEarned = totalEarned + ${points}, version = version + 1 WHERE userId = ${dto.userId} AND version = ${account.version}`,
+                Prisma.sql`UPDATE point_accounts SET balance = balance + ${points}, totalEarned = totalEarned + ${points}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
               )
             : await tx.$executeRaw(
-                Prisma.sql`UPDATE point_accounts SET balance = balance - ${points}, totalSpent = totalSpent + ${points}, version = version + 1 WHERE userId = ${dto.userId} AND version = ${account.version}`,
+                Prisma.sql`UPDATE point_accounts SET balance = balance - ${points}, totalSpent = totalSpent + ${points}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
               );
           if (affected === 0) throw new ConcurrentSignal();
 
@@ -797,6 +961,11 @@ export class PointService {
    * 不是 409 —— 幂等语义下重复提交应当看到同一个结果，而不是「被拒绝」。
    */
   async exchange(dto: ExchangePointsDto, user: JwtPayload, ip?: string, ua?: string) {
+    if (!dto.allianceId || dto.allianceId < 1) {
+      throw BizException.badRequest(ReasonCode.ALLIANCE_ID_REQUIRED, '兑换必须指定 allianceId');
+    }
+    const allianceId = dto.allianceId;
+
     const target = await this.prisma.user.findUnique({
       where: { id: dto.userId },
       select: { id: true, nickname: true, phone: true },
@@ -823,10 +992,16 @@ export class PointService {
       };
     }
 
-    // ② 模板校验
+    // ② 模板校验 + ownerType / allianceId
     const template = await this.prisma.couponTemplate.findUnique({ where: { id: dto.templateId } });
     if (!template) {
       throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, `券模板 #${dto.templateId} 不存在`);
+    }
+    if (template.allianceId !== allianceId) {
+      throw BizException.badRequest(
+        ReasonCode.ALLIANCE_MISMATCH,
+        `券模板「${template.name}」属于联盟 #${template.allianceId}，与请求 allianceId=#${allianceId} 不一致`,
+      );
     }
     if (template.status !== CouponTemplateStatus.PUBLISHED) {
       throw BizException.conflict(
@@ -850,30 +1025,89 @@ export class PointService {
     const owned = await this.prisma.couponInstance.count({
       where: { userId: dto.userId, templateId: dto.templateId },
     });
-    if (owned >= template.perUserLimit) {
+    // perUserLimit=0 表示不限领
+    if (template.perUserLimit > 0 && owned >= template.perUserLimit) {
       throw BizException.conflict(
         ReasonCode.PER_USER_LIMIT_EXCEEDED,
         `该用户已兑换「${template.name}」${owned} 张，达到限领 ${template.perUserLimit} 张`,
       );
     }
 
-    // ③ 可用积分（未过期批次之和）预检：先把「余额够但花不掉」说清楚，再进事务
+    const advScope = (template.applicableScope ?? null) as {
+      claimLimitMode?: string;
+      issueDeadlineType?: string;
+      issueDeadline?: string | null;
+    } | null;
+
+    // 发放截止
+    if (advScope?.issueDeadlineType === 'DATE' && advScope.issueDeadline) {
+      const end = new Date(`${advScope.issueDeadline}T23:59:59.999Z`);
+      if (Date.now() > end.getTime()) {
+        throw BizException.conflict(
+          ReasonCode.ISSUE_DEADLINE_PASSED,
+          `券「${template.name}」已过发放截止日期 ${advScope.issueDeadline}`,
+        );
+      }
+    }
+
+    // 仅限新客：该用户在券归属商家下已有成功消费订单则拒绝
+    if (advScope?.claimLimitMode === 'NEW_CUSTOMER') {
+      const priorOrders = await this.prisma.order.count({
+        where: {
+          userId: dto.userId,
+          merchantId: template.ownerMerchantId,
+          status: 'NORMAL',
+          orderType: 'CONSUME',
+        },
+      });
+      if (priorOrders > 0) {
+        throw BizException.forbidden(
+          ReasonCode.NEW_CUSTOMER_ONLY,
+          `券「${template.name}」仅限新客首单，您在该商家已有历史订单`,
+        );
+      }
+    }
+
+    const isSubCoupon = template.ownerType === CouponOwnerType.SUB_COUPON;
+    const policy: ExchangeConsumePolicy = isSubCoupon ? 'MAIN_ONLY' : 'SUB_FIRST';
+
+    // ③ 按联盟 + sourceRole 预检可用积分
     const now = new Date();
     const availableRows = await this.prisma.pointTransaction.findMany({
       where: {
         userId: dto.userId,
+        allianceId,
+        type: { in: BATCH_TYPES },
         remainingAmount: { gt: 0 },
         OR: [{ expireAt: null }, { expireAt: { gt: now } }],
       },
-      select: { remainingAmount: true },
+      select: { remainingAmount: true, sourceRole: true },
     });
-    const available = availableRows.reduce((s, r) => s + r.remainingAmount, 0);
-    if (available < pointsCost) {
+    const totalAvailable = availableRows.reduce((s, r) => s + r.remainingAmount, 0);
+    const mainAvailable = availableRows
+      .filter((r) => r.sourceRole === AllianceRole.MAIN)
+      .reduce((s, r) => s + r.remainingAmount, 0);
+    const subAvailable = availableRows
+      .filter((r) => r.sourceRole === AllianceRole.SUB)
+      .reduce((s, r) => s + r.remainingAmount, 0);
+
+    if (isSubCoupon) {
+      // 附属券：只能用主体消费获得的积分
+      if (mainAvailable < pointsCost) {
+        throw BizException.forbidden(
+          ReasonCode.SUB_COUPON_REQUIRES_MAIN_POINTS,
+          `附属券只能用主体消费获得的积分兑换：需 ${pointsCost}，当前主体积分 ${mainAvailable}` +
+            (subAvailable > 0 ? `（另有附属积分 ${subAvailable} 不可用于附属券）` : ''),
+        );
+      }
+    } else if (totalAvailable < pointsCost) {
       throw BizException.conflict(
         ReasonCode.BALANCE_NOT_ENOUGH,
-        `可用积分不足：需 ${pointsCost}，未过期批次可用 ${available}（过期积分不可用于兑换）`,
+        `可用积分不足：需 ${pointsCost}，联盟 #${allianceId} 未过期批次可用 ${totalAvailable}`,
       );
     }
+
+    const available = isSubCoupon ? mainAvailable : totalAvailable;
 
     let lastErr: unknown = null;
     for (let attempt = 1; attempt <= MAX_RETRY; attempt++) {
@@ -901,10 +1135,17 @@ export class PointService {
             );
           }
 
-          // ④ FIFO 扣减积分（内部会再校验一次可用量，并逐笔条件更新）
-          const deductions = await this.consumeFifo(tx, dto.userId, pointsCost, now);
+          // ④ 按策略 FIFO 扣减（附属券只扣 MAIN；主体券优先扣 SUB）
+          const deductions = await this.consumeFifoForExchange(
+            tx,
+            dto.userId,
+            allianceId,
+            pointsCost,
+            now,
+            policy,
+          );
 
-          const account = await this.ensureAccount(tx, dto.userId);
+          const account = await this.ensureAccount(tx, dto.userId, allianceId);
           const balanceAfter = account.balance - pointsCost;
           if (balanceAfter < 0) {
             throw BizException.conflict(
@@ -937,10 +1178,17 @@ export class PointService {
           let running = account.balance;
           for (const d of deductions) {
             running -= d.amount;
+            const roleHint =
+              d.sourceRole === AllianceRole.MAIN
+                ? '主体'
+                : d.sourceRole === AllianceRole.SUB
+                  ? '附属'
+                  : '未知';
             await tx.pointTransaction.create({
               data: {
                 userId: dto.userId,
                 accountId: account.id,
+                allianceId,
                 type: PointTxnType.SPEND,
                 amount: -d.amount,
                 remainingAmount: 0,
@@ -951,14 +1199,16 @@ export class PointService {
                 // S4 收口：记录「这笔扣减来自哪个 EARN 批次」改用 originBatchId（不再占用 sourceTransactionId，
                 // 后者仅留给 EXPIRE 的幂等键），退款回退据此按方案 A 精确还原到原批次
                 originBatchId: d.txnId,
-                remark: dto.remark ?? `积分兑换「${template.name}」（批次 #${d.txnId} 扣 ${d.amount}）`,
+                remark:
+                  dto.remark ??
+                  `积分兑换「${template.name}」（${roleHint}批次 #${d.txnId} 扣 ${d.amount}）`,
               },
             });
           }
 
           // ⑦ 账户乐观锁扣减
           const accAffected = await tx.$executeRaw(
-            Prisma.sql`UPDATE point_accounts SET balance = balance - ${pointsCost}, totalSpent = totalSpent + ${pointsCost}, version = version + 1 WHERE userId = ${dto.userId} AND version = ${account.version}`,
+            Prisma.sql`UPDATE point_accounts SET balance = balance - ${pointsCost}, totalSpent = totalSpent + ${pointsCost}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
           );
           if (accAffected === 0) throw new ConcurrentSignal();
 
@@ -1005,6 +1255,9 @@ export class PointService {
               after: {
                 balance: balanceAfter,
                 pointsCost,
+                allianceId,
+                ownerType: template.ownerType,
+                policy,
                 couponInstanceId: instance.id,
                 code: codeStr,
                 deductions,
@@ -1023,6 +1276,8 @@ export class PointService {
             code: codeStr,
             expireAt,
             pointsCost,
+            allianceId,
+            ownerType: template.ownerType,
             balance: balanceAfter,
             deductions,
           };
@@ -1230,16 +1485,65 @@ export class PointService {
   async consumeFifo(
     tx: Prisma.TransactionClient,
     userId: number,
+    allianceId: number,
     points: number,
     now: Date,
   ): Promise<FifoDeduction[]> {
-    // $queryRaw 里的 UnsignedInt 主键在 MySQL 侧是 BIGINT UNSIGNED，Prisma 会返回 BigInt，
-    // 直接进响应会在 JSON 序列化时炸「Do not know how to serialize a BigInt」——这里一律转 Number。
-    const raw = await tx.$queryRaw<Array<{ id: bigint | number; remainingAmount: number; expireAt: Date | null }>>(
+    // 调账等非兑换场景：不区分 sourceRole，严格按过期时间 FIFO
+    const raw = await tx.$queryRaw<
+      Array<{ id: bigint | number; remainingAmount: number; expireAt: Date | null; sourceRole: AllianceRole | null }>
+    >(
       Prisma.sql`
-        SELECT id, remainingAmount, expireAt
+        SELECT id, remainingAmount, expireAt, sourceRole
         FROM point_transactions
         WHERE userId = ${userId}
+          AND allianceId = ${allianceId}
+          AND type IN ('EARN', 'ADJUST', 'REFUND')
+          AND remainingAmount > 0
+          AND (expireAt IS NULL OR expireAt > ${now})
+        ORDER BY (expireAt IS NULL), expireAt ASC, id ASC
+        FOR UPDATE`,
+    );
+    return this.applyFifoDeductions(
+      raw.map((b) => ({
+        id: Number(b.id),
+        remainingAmount: Number(b.remainingAmount),
+        expireAt: b.expireAt,
+        sourceRole: b.sourceRole,
+      })),
+      points,
+      tx,
+      false,
+    );
+  }
+
+  /**
+   * 兑换专用 FIFO：
+   * - MAIN_ONLY（附属券）：只扣 sourceRole=MAIN，按 expireAt 升序
+   * - SUB_FIRST（主体券）：先扣 SUB（受限积分优先花掉），再扣 MAIN；各自内部按 expireAt 升序
+   * 历史 sourceRole IS NULL 的批次：仅在主体券路径中作为 MAIN 之后的兜底（兼容旧数据）
+   */
+  async consumeFifoForExchange(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    allianceId: number,
+    points: number,
+    now: Date,
+    policy: ExchangeConsumePolicy,
+  ): Promise<FifoDeduction[]> {
+    const raw = await tx.$queryRaw<
+      Array<{
+        id: bigint | number;
+        remainingAmount: number;
+        expireAt: Date | null;
+        sourceRole: AllianceRole | null;
+      }>
+    >(
+      Prisma.sql`
+        SELECT id, remainingAmount, expireAt, sourceRole
+        FROM point_transactions
+        WHERE userId = ${userId}
+          AND allianceId = ${allianceId}
           AND type IN ('EARN', 'ADJUST', 'REFUND')
           AND remainingAmount > 0
           AND (expireAt IS NULL OR expireAt > ${now})
@@ -1250,10 +1554,52 @@ export class PointService {
       id: Number(b.id),
       remainingAmount: Number(b.remainingAmount),
       expireAt: b.expireAt,
+      sourceRole: b.sourceRole,
     }));
 
-    const available = batches.reduce((s, b) => s + b.remainingAmount, 0);
+    const byExpire = (
+      a: { expireAt: Date | null; id: number },
+      b: { expireAt: Date | null; id: number },
+    ) => {
+      if (a.expireAt == null && b.expireAt == null) return a.id - b.id;
+      if (a.expireAt == null) return 1;
+      if (b.expireAt == null) return -1;
+      const d = a.expireAt.getTime() - b.expireAt.getTime();
+      return d !== 0 ? d : a.id - b.id;
+    };
+
+    let ordered: typeof batches;
+    if (policy === 'MAIN_ONLY') {
+      ordered = batches.filter((b) => b.sourceRole === AllianceRole.MAIN).sort(byExpire);
+    } else {
+      const sub = batches.filter((b) => b.sourceRole === AllianceRole.SUB).sort(byExpire);
+      const main = batches.filter((b) => b.sourceRole === AllianceRole.MAIN).sort(byExpire);
+      const legacy = batches.filter((b) => b.sourceRole == null).sort(byExpire);
+      ordered = [...sub, ...main, ...legacy];
+    }
+
+    return this.applyFifoDeductions(ordered, points, tx, policy === 'MAIN_ONLY');
+  }
+
+  private async applyFifoDeductions(
+    ordered: Array<{
+      id: number;
+      remainingAmount: number;
+      expireAt: Date | null;
+      sourceRole: AllianceRole | null;
+    }>,
+    points: number,
+    tx: Prisma.TransactionClient,
+    mainOnly: boolean,
+  ): Promise<FifoDeduction[]> {
+    const available = ordered.reduce((s, b) => s + b.remainingAmount, 0);
     if (available < points) {
+      if (mainOnly) {
+        throw BizException.forbidden(
+          ReasonCode.SUB_COUPON_REQUIRES_MAIN_POINTS,
+          `附属券只能用主体消费获得的积分兑换：需 ${points}，主体积分可用 ${available}`,
+        );
+      }
       throw BizException.conflict(
         ReasonCode.BALANCE_NOT_ENOUGH,
         `可用积分不足：需 ${points}，未过期批次可用 ${available}（过期积分不可用于扣减）`,
@@ -1262,17 +1608,21 @@ export class PointService {
 
     const deductions: FifoDeduction[] = [];
     let need = points;
-    for (const b of batches) {
+    for (const b of ordered) {
       if (need <= 0) break;
       const take = Math.min(b.remainingAmount, need);
       const affected = await tx.$executeRaw(
         Prisma.sql`UPDATE point_transactions SET remainingAmount = remainingAmount - ${take} WHERE id = ${b.id} AND remainingAmount >= ${take}`,
       );
       if (affected === 0) {
-        // 并发下这一批被别人抢先扣完了：整笔兑换失败，不留下「半扣」状态
         throw BizException.conflict(ReasonCode.BALANCE_NOT_ENOUGH, '积分批次并发扣减冲突，请重试');
       }
-      deductions.push({ txnId: b.id, amount: take, expireAt: b.expireAt });
+      deductions.push({
+        txnId: b.id,
+        amount: take,
+        expireAt: b.expireAt,
+        sourceRole: b.sourceRole,
+      });
       need -= take;
     }
     if (need > 0) {
@@ -1313,7 +1663,10 @@ export class PointService {
     if (spends.length === 0) return { total: 0, details: [] };
 
     const userId = spends[0].userId;
-    const account = await tx.pointAccount.findUnique({ where: { userId } });
+    const allianceId = spends[0].allianceId ?? DEFAULT_ALLIANCE_ID;
+    const account = await tx.pointAccount.findUnique({
+      where: { userId_allianceId: { userId, allianceId } },
+    });
     if (!account) return { total: 0, details: [] };
 
     let total = 0;
@@ -1330,6 +1683,7 @@ export class PointService {
         data: {
           userId,
           accountId: account.id,
+          allianceId,
           type: PointTxnType.REFUND,
           amount: take,
           remainingAmount: 0,
@@ -1347,7 +1701,7 @@ export class PointService {
 
     if (total > 0) {
       const affected = await tx.$executeRaw(
-        Prisma.sql`UPDATE point_accounts SET balance = balance + ${total}, totalSpent = totalSpent - ${total}, version = version + 1 WHERE userId = ${userId} AND version = ${account.version}`,
+        Prisma.sql`UPDATE point_accounts SET balance = balance + ${total}, totalSpent = totalSpent - ${total}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
       );
       if (affected === 0) throw new ConcurrentSignal();
     }
@@ -1367,13 +1721,15 @@ export class PointService {
   ): Promise<{ balanceAfter: number }> {
     const points = Math.abs(amount);
     const now = new Date();
-    await this.consumeFifo(tx, userId, points, now);
-    const account = await this.ensureAccount(tx, userId);
+    const allianceId = DEFAULT_ALLIANCE_ID;
+    await this.consumeFifo(tx, userId, allianceId, points, now);
+    const account = await this.ensureAccount(tx, userId, allianceId);
     const balanceAfter = account.balance - points;
     await tx.pointTransaction.create({
       data: {
         userId,
         accountId: account.id,
+        allianceId,
         type: PointTxnType.ADJUST,
         amount: -points,
         remainingAmount: 0,
@@ -1383,7 +1739,7 @@ export class PointService {
       },
     });
     const affected = await tx.$executeRaw(
-      Prisma.sql`UPDATE point_accounts SET balance = balance - ${points}, totalSpent = totalSpent + ${points}, version = version + 1 WHERE userId = ${userId} AND version = ${account.version}`,
+      Prisma.sql`UPDATE point_accounts SET balance = balance - ${points}, totalSpent = totalSpent + ${points}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
     );
     if (affected === 0) throw new ConcurrentSignal();
     return { balanceAfter };
@@ -1391,12 +1747,17 @@ export class PointService {
 
   // ---------------------------------------------------------------- 内部工具
 
-  /** 账户不存在则建（首次送积分时懒创建），返回带 version 的账户 */
-  private async ensureAccount(tx: Prisma.TransactionClient, userId: number) {
-    // 原子 upsert（MySQL 映射为 INSERT ... ON DUPLICATE KEY UPDATE）：
-    // 并发下两个事务同时为「新用户」建账户时不再撞 point_accounts.userId 唯一键，
-    // 否则这笔合法操作会被误判为业务冲突（S4 收口：新用户并发录单回归用例 C2b）。
-    return tx.pointAccount.upsert({ where: { userId }, create: { userId }, update: {} });
+  /** 账户不存在则建（按 userId + allianceId 分池），返回带 version 的账户 */
+  private async ensureAccount(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    allianceId: number = DEFAULT_ALLIANCE_ID,
+  ) {
+    return tx.pointAccount.upsert({
+      where: { userId_allianceId: { userId, allianceId } },
+      create: { userId, allianceId },
+      update: {},
+    });
   }
 
   /**
@@ -1495,24 +1856,174 @@ export class PointService {
     return order;
   }
 
-  /** 积分规则：商家级优先，其次平台级（merchantId=0）。都没有 → 409。 */
-  private async resolveRule(merchantId: number | null) {
+  // ---------------------------------------------------------------- 发分预览（AI 协同）
+
+  /**
+   * 发分预览：与 earn() 共用同一套规则引擎，算出「这笔消费该发多少分」，但不落库、不写流水。
+   *
+   * 为什么必须由后端算：AI 协同发分时，若让模型自己折算积分，会出现
+   * 「建议发 168 分、实际入账 100 分」的口径分裂，商家会直接失去信任。
+   * 所以模型只负责理解与组织语言，积分数字永远来自这里。
+   *
+   * 与 earn() 的差异：不写订单、不写流水、不因不可发分而抛错（改为返回 blocked + reason 供前端提示）。
+   */
+  async previewEarn(
+    input: {
+      userId: number;
+      amount: number;
+      allianceId: number;
+      merchantId?: number;
+      storeId?: number | null;
+    },
+    user: JwtPayload,
+  ) {
+    const allianceId = Number(input.allianceId);
+    const amount = Number(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw BizException.badRequest('INVALID_AMOUNT', '消费金额必须大于 0');
+    }
+
+    const alliance = await this.prisma.alliance.findUnique({
+      where: { id: allianceId },
+      select: { id: true, name: true },
+    });
+    if (!alliance) {
+      throw BizException.notFound(ReasonCode.ALLIANCE_NOT_FOUND, `联盟 #${allianceId} 不存在`);
+    }
+
+    const { merchantId, storeId } = await this.resolveMerchantStore(
+      {
+        merchantId: input.merchantId,
+        storeId: input.storeId ?? undefined,
+      } as unknown as EarnPointsDto,
+      user,
+    );
+
+    const membership = await this.prisma.merchantAlliance.findUnique({
+      where: { merchantId_allianceId: { merchantId, allianceId } },
+      select: { role: true },
+    });
+    if (!membership) {
+      throw BizException.forbidden(
+        ReasonCode.MERCHANT_NOT_IN_ALLIANCE,
+        `商家 #${merchantId} 不属于联盟「${alliance.name}」`,
+      );
+    }
+
+    const target = await this.prisma.user.findUnique({
+      where: { id: input.userId },
+      select: { id: true },
+    });
+    if (!target) {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, `用户 #${input.userId} 不存在`);
+    }
+
+    const rule = await this.resolveRule(allianceId, merchantId);
+    const earnRatio = Number(rule.earnRatio);
+    const minAmount = Number(rule.minAmount);
+    const raw = Math.floor(amount * earnRatio);
+
+    let blocked = false;
+    let reasonCode: string | null = null;
+    let reason: string | null = null;
+    if (amount < minAmount) {
+      blocked = true;
+      reasonCode = 'BELOW_MIN_AMOUNT';
+      reason = `消费 ${amount} 元未达起送金额 ${minAmount} 元，本次不送积分`;
+    } else if (raw <= 0) {
+      blocked = true;
+      reasonCode = 'POINTS_ZERO';
+      reason = `按 ${earnRatio} 分/元折算为 0 分`;
+    }
+
+    return {
+      allianceId,
+      allianceName: alliance.name,
+      merchantId,
+      storeId,
+      amount,
+      points: blocked ? 0 : raw,
+      earnRatio,
+      minAmount,
+      pointsValidMonths: rule.pointsValidMonths,
+      sourceRole: membership.role,
+      blocked,
+      reasonCode,
+      reason,
+    };
+  }
+
+  /**
+   * 积分规则（多联盟）：先找该联盟下商家专属规则，再找联盟默认（merchantId=0）。
+   * 都没有 → 1 元 = 1 分兜底（带 allianceId）。
+   */
+  private async resolveRule(allianceId: number, merchantId: number | null) {
     if (merchantId) {
       const merchantRule = await this.prisma.pointRule.findFirst({
-        where: { merchantId, status: 1 },
+        where: { allianceId, merchantId, status: 1 },
         orderBy: { id: 'desc' },
       });
       if (merchantRule) return merchantRule;
     }
-    const platformRule = await this.prisma.pointRule.findFirst({
-      where: { merchantId: 0, status: 1 },
+    const allianceDefault = await this.prisma.pointRule.findFirst({
+      where: { allianceId, merchantId: 0, status: 1 },
       orderBy: { id: 'desc' },
     });
-    if (platformRule) return platformRule;
-    throw BizException.conflict(
-      ReasonCode.POINT_RULE_NOT_FOUND,
-      '没有生效中的积分规则（商家级与平台级都没有），请先配置积分规则',
-    );
+    if (allianceDefault) return allianceDefault;
+    return {
+      id: 0,
+      allianceId,
+      merchantId: 0,
+      earnRatio: new Prisma.Decimal(1),
+      minAmount: new Prisma.Decimal(0),
+      pointsValidMonths: 12,
+      expireMode: ExpireMode.FIXED_MONTHS,
+      effectiveAt: new Date(),
+      status: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+  }
+
+  /** 无订单时自动建一笔消费单，orderNo 优先用 requestId，保证前端防重。 */
+  private async ensureScanOrder(p: {
+    userId: number;
+    amount: number;
+    merchantId: number;
+    storeId: number | null;
+    requestId?: string;
+    orderNo?: string;
+    remark?: string;
+  }) {
+    const orderNo = (p.requestId || p.orderNo || `SM${Date.now()}${Math.floor(Math.random() * 1000)}`).slice(0, 32);
+    const existing = await this.prisma.order.findUnique({
+      where: { orderNo },
+      select: { id: true, orderNo: true, userId: true },
+    });
+    if (existing) {
+      if (existing.userId !== p.userId) {
+        throw BizException.badRequest(
+          ReasonCode.RESOURCE_NOT_FOUND,
+          `订单 ${existing.orderNo} 不属于用户 #${p.userId}，不能给他送积分`,
+        );
+      }
+      return existing;
+    }
+    return this.prisma.order.create({
+      data: {
+        orderNo,
+        userId: p.userId,
+        merchantId: p.merchantId,
+        storeId: p.storeId,
+        orderType: OrderType.CONSUME,
+        totalAmount: p.amount,
+        payAmount: p.amount,
+        discountAmount: 0,
+        source: OrderSource.APPLET,
+        status: OrderStatus.NORMAL,
+      },
+      select: { id: true, orderNo: true, userId: true },
+    });
   }
 
   /** 券有效期：FIXED 用 validEnd；AFTER_RECEIVE_DAYS 按兑换时刻 + N 天（与券发放同口径） */

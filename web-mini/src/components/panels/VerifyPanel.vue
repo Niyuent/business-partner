@@ -19,6 +19,7 @@ import {
   type MerchantAllianceItem,
 } from '@/services/merchant';
 import { earnWithOrder } from '@/services/earn';
+import { confirmEarn, proposeEarn, type EarnProposal } from '@/services/ai-assist';
 import { friendlyMessage } from '@/utils/errors';
 import { genOrderNo, genRequestId } from '@/utils/idem';
 import { promptSubscribe } from '@/utils/subscribe';
@@ -61,6 +62,16 @@ const acting = ref(false);
 const alliancePickOpen = ref(false);
 const allianceOptions = ref<MerchantAllianceItem[]>([]);
 const pendingEarnPay = ref(0);
+
+/** AI 协同发分：建议卡。金额一变立即作废，绝不用旧票据发新金额。 */
+const proposal = ref<EarnProposal | null>(null);
+const proposing = ref(false);
+const proposalFor = ref(0);
+let proposeTimer: ReturnType<typeof setTimeout> | null = null;
+/** 联盟列表缓存：同一收银会话内不重复请求 */
+let allianceCache: MerchantAllianceItem[] | null = null;
+/** 多联盟时记住上次选的联盟，供建议卡预判 */
+const lastAllianceId = ref(0);
 
 /** 本机最近核销记录：连续扫十几单后，店员要能回看刚才扫了什么。 */
 type RecentRecord = {
@@ -336,11 +347,139 @@ async function onExchange(row: MemberDeskTemplate) {
   }
 }
 
-async function resolveAlliances(): Promise<MerchantAllianceItem[]> {
+async function resolveAlliances(force = false): Promise<MerchantAllianceItem[]> {
   if (!merchantId.value) throw new Error('未绑定商家');
+  if (!force && allianceCache) return allianceCache;
   const data = await fetchMerchantAlliances(merchantId.value);
-  return data.items || [];
+  allianceCache = data.items || [];
+  return allianceCache;
 }
+
+function clearProposal() {
+  proposal.value = null;
+  proposalFor.value = 0;
+}
+
+/**
+ * 金额变化后自动核算，让店员在按下发分前就看到「应发多少分 / 有什么风险」。
+ * 建议只是增强：任何失败都静默退回手动发放，不打断收银节奏。
+ *
+ * 并发用序号收口：连续改金额时，只有最后一次请求的结果会被采纳，
+ * 避免「先发出的旧请求」把新金额的建议覆盖掉。
+ */
+let proposeSeq = 0;
+
+async function requestProposal() {
+  if (!desk.value) return;
+  const pay = Number(earnAmount.value);
+  if (!Number.isFinite(pay) || pay <= 0) {
+    clearProposal();
+    return;
+  }
+  const seq = ++proposeSeq;
+  proposing.value = true;
+  try {
+    const items = await resolveAlliances();
+    if (seq !== proposeSeq) return;
+    if (!items.length) {
+      clearProposal();
+      return;
+    }
+    let target = items[0];
+    if (items.length > 1) {
+      // 多联盟不预判：只有店员上次选过，才拿它出建议，避免把分记到错的池子
+      const remembered = items.find((it) => it.allianceId === lastAllianceId.value);
+      if (!remembered) {
+        clearProposal();
+        return;
+      }
+      target = remembered;
+    }
+    const res = await proposeEarn({
+      userId: desk.value.member.userId,
+      amount: pay,
+      allianceId: target.allianceId,
+      storeId: storeId.value,
+    });
+    // 已被更新的请求取代，或金额已改 → 丢弃
+    if (seq !== proposeSeq || Number(earnAmount.value) !== pay) return;
+    proposal.value = res;
+    proposalFor.value = pay;
+  } catch {
+    if (seq === proposeSeq) clearProposal();
+  } finally {
+    if (seq === proposeSeq) proposing.value = false;
+  }
+}
+
+/** 主按钮：有有效建议走确认入账，否则走原有手动发放 */
+function onPrimaryEarn() {
+  if (proposal.value && !proposal.value.blocked && proposalFor.value === Number(earnAmount.value)) {
+    void onConfirmProposal();
+    return;
+  }
+  void onEarn();
+}
+
+async function onConfirmProposal() {
+  if (!desk.value || earning.value) return;
+  const p = proposal.value;
+  if (!p) return;
+  if (Number(earnAmount.value) !== proposalFor.value) {
+    clearProposal();
+    uni.showToast({ title: '金额已改动，请重新确认建议', icon: 'none' });
+    return;
+  }
+
+  earning.value = true;
+  try {
+    const res = await confirmEarn(p.token);
+    if (!res.earned) {
+      uni.showToast({ title: res.message || '这次没有发放积分', icon: 'none' });
+      clearProposal();
+      return;
+    }
+    const memberName = desk.value.member.name;
+    todayPoints.value += res.points;
+    await refreshDesk();
+    earnAmount.value = '';
+    pendingEarnPay.value = 0;
+    alliancePickOpen.value = false;
+    clearProposal();
+    pushRecord({
+      kind: 'earn',
+      title: memberName,
+      detail: `消费 ¥${p.amount} · +${res.points} 分`,
+    });
+    const tag = res.allianceName || p.allianceName || '';
+    const suffix = res.idempotent ? '（此前已发放）' : '';
+    markSuccess(tag ? `已发积分 +${res.points} [${tag}]${suffix}` : `已发积分 +${res.points}${suffix}`);
+    promptSubscribe('redeem');
+  } catch (error) {
+    const msg = friendlyMessage(error, '发积分失败');
+    // 只有票据过期/失效才作废。网络类失败保留票据——同票据重试是幂等的，不会重复入账。
+    if (/过期|失效/.test(msg)) clearProposal();
+    uni.showToast({ title: msg, icon: 'none' });
+  } finally {
+    earning.value = false;
+  }
+}
+
+watch(earnAmount, (val) => {
+  clearProposal();
+  if (proposeTimer) clearTimeout(proposeTimer);
+  const pay = Number(val);
+  if (!Number.isFinite(pay) || pay <= 0) return;
+  proposeTimer = setTimeout(() => {
+    void requestProposal();
+  }, 400);
+});
+
+/** 换会员就必须换建议与金额，否则会把上一位的核算结果套到新会员身上 */
+watch(desk, () => {
+  clearProposal();
+  earnAmount.value = '';
+});
 
 async function submitEarn(allianceId: number, allianceName?: string) {
   if (!desk.value) return;
@@ -364,9 +503,11 @@ async function submitEarn(allianceId: number, allianceName?: string) {
       return;
     }
     todayPoints.value += outcome.points;
+    lastAllianceId.value = allianceId;
     const memberName = desk.value.member.name;
     await refreshDesk();
     earnAmount.value = '';
+    clearProposal();
     pendingEarnPay.value = 0;
     alliancePickOpen.value = false;
     pushRecord({
@@ -526,7 +667,13 @@ watch(
           <view class="block__t">发积分</view>
           <view class="row">
             <input v-model="earnAmount" class="field flex" type="digit" placeholder="消费金额（元）" />
-            <button class="mini-go" :loading="earning" @tap="onEarn">发放</button>
+            <button
+              class="mini-go"
+              :class="{ 'mini-go--off': proposal && proposal.blocked }"
+              :loading="earning"
+              :disabled="!!(proposal && proposal.blocked)"
+              @tap="onPrimaryEarn"
+            >{{ proposal ? (proposal.blocked ? '不可发分' : '确认') : '发放' }}</button>
           </view>
           <view class="quick-amt">
             <text
@@ -536,6 +683,26 @@ watch(
               :class="{ on: earnAmount === String(preset) }"
               @tap="earnAmount = String(preset)"
             >¥{{ preset }}</text>
+          </view>
+
+          <view v-if="proposing" class="assist__loading">正在核算应发积分…</view>
+          <view v-else-if="proposal" class="assist" :class="{ 'assist--blocked': proposal.blocked }">
+            <view class="assist__top">
+              <text class="assist__badge">AI 核算</text>
+              <text v-if="!proposal.blocked" class="assist__points">+{{ proposal.points }} 分</text>
+              <text v-else class="assist__points assist__points--no">不发分</text>
+            </view>
+            <view class="assist__text">{{ proposal.suggestion }}</view>
+            <view
+              v-for="(risk, i) in proposal.risks"
+              :key="i"
+              class="assist__risk"
+              :class="`assist__risk--${risk.level}`"
+            >{{ risk.text }}</view>
+            <view v-if="!proposal.blocked" class="assist__foot">
+              会员现有 {{ proposal.member.pointsAvailable }} 分，发完约
+              {{ proposal.member.pointsAvailable + proposal.points }} 分
+            </view>
           </view>
         </view>
 
@@ -690,4 +857,33 @@ watch(
   color: #33454f; font-size: 24rpx; font-weight: 700; border: 1px solid #eaf0f2;
 }
 .chip.on { background: #e8fbf7; color: #00766a; border-color: #00d6b2; }
+
+/* AI 协同发分建议卡：突出「发多少」，风险与上下文退到次级 */
+.mini-go--off {
+  background: #eef2f4; color: #93a3ab;
+}
+.assist__loading {
+  margin-top: 14rpx; font-size: 22rpx; color: #8a9aa3;
+}
+.assist {
+  margin-top: 14rpx; padding: 18rpx 20rpx; border-radius: 18rpx;
+  background: #f2fbf9; border: 1px solid #cdeee7;
+}
+.assist--blocked { background: #fff7f2; border-color: #f6ddcd; }
+.assist__top { display: flex; align-items: baseline; gap: 12rpx; }
+.assist__badge {
+  font-size: 20rpx; font-weight: 800; letter-spacing: 1rpx;
+  color: #009784; background: #d9f5ef; padding: 4rpx 12rpx; border-radius: 999rpx;
+}
+.assist--blocked .assist__badge { color: #b26a2e; background: #fbe6d6; }
+.assist__points { font-size: 30rpx; font-weight: 800; color: #00766a; }
+.assist__points--no { color: #b26a2e; }
+.assist__text { margin-top: 10rpx; font-size: 23rpx; line-height: 1.5; color: #33454f; }
+.assist__risk {
+  margin-top: 8rpx; font-size: 22rpx; line-height: 1.45; padding-left: 14rpx;
+  border-left: 4rpx solid #d8e3e6; color: #67787f;
+}
+.assist__risk--warn { border-left-color: #f0a35e; color: #a4611f; }
+.assist__risk--info { border-left-color: #7fc9bd; color: #3f6f68; }
+.assist__foot { margin-top: 10rpx; font-size: 21rpx; color: #8a9aa3; }
 </style>
