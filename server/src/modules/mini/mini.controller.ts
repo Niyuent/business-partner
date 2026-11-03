@@ -1,4 +1,4 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, ParseIntPipe, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -31,5 +31,54 @@ export class MiniController {
   @ApiOperation({ summary: '财务诊断：近 30 天实收与核销让利算出的健康分和现金支撑月数' })
   checkup(@CurrentUser() user: UserJwtPayload | JwtPayload) {
     return this.mini.financeCheckup(user);
+  }
+
+  @Get('galaxy')
+  @ApiOperation({ summary: '商家星系：主体看附属，附属看本店到店客人' })
+  galaxy(@CurrentUser() user: UserJwtPayload | JwtPayload) {
+    return this.mini.merchantGalaxy(user);
+  }
+
+  @Get('places')
+  @ApiOperation({ summary: '会员可查看的门店：去过的排在前面，其余为可到店' })
+  places(@CurrentUser() user: UserJwtPayload | JwtPayload) {
+    return this.mini.memberPlaces(user);
+  }
+
+  @Get('alliances')
+  @ApiOperation({ summary: '会员查看周边可用联盟：每个联盟下列出主体与附属商家' })
+  alliances(@CurrentUser() user: UserJwtPayload | JwtPayload) {
+    return this.mini.memberAlliances(user);
+  }
+
+  @Get('issue-options')
+  @ApiOperation({ summary: '商家发券选项：主体可选联盟商家；附属仅本店且只能发主体券' })
+  issueOptions(@CurrentUser() user: UserJwtPayload | JwtPayload) {
+    return this.mini.issueOptions(user);
+  }
+
+  @Get('member-qr')
+  @ApiOperation({ summary: '会员码票据：5 分钟有效，仅供店员扫 member-desk 解析' })
+  issueMemberQr(@CurrentUser() user: UserJwtPayload | JwtPayload) {
+    return this.mini.issueMemberQr(user);
+  }
+
+  @Get('member-desk')
+  @ApiOperation({ summary: '扫会员码后的收银台：会员信息、可用券、本店可兑券、积分余额' })
+  memberDesk(
+    @CurrentUser() user: UserJwtPayload | JwtPayload,
+    @Query('ticket') ticket?: string,
+    @Query('userId', new ParseIntPipe({ optional: true })) userId?: number,
+  ) {
+    return this.mini.memberDesk(user, { ticket, userId });
+  }
+
+  @Get('galaxy/public')
+  @ApiOperation({ summary: '会员查看某商家所在联盟的星系，用于选店消费' })
+  publicGalaxy(
+    @CurrentUser() user: UserJwtPayload | JwtPayload,
+    @Query('merchantId', ParseIntPipe) merchantId: number,
+  ) {
+    return this.mini.publicGalaxy(user, merchantId);
   }
 }

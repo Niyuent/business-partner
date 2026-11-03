@@ -74,6 +74,14 @@ export const ReasonCode = {
   TEMPLATE_NOT_PUBLISHED: 'TEMPLATE_NOT_PUBLISHED',
   STORE_NOT_IN_SCOPE: 'STORE_NOT_IN_SCOPE',
   THRESHOLD_NOT_MET: 'THRESHOLD_NOT_MET',
+  /** 核销：商家开启「实付必须大于面值」时订单金额不足 */
+  REQUIRE_GREATER_THAN_FACE: 'REQUIRE_GREATER_THAN_FACE',
+  /** 核销：商品不在适用/排除范围内 */
+  PRODUCT_NOT_IN_SCOPE: 'PRODUCT_NOT_IN_SCOPE',
+  /** 兑换：仅限新客，但用户已有历史订单 */
+  NEW_CUSTOMER_ONLY: 'NEW_CUSTOMER_ONLY',
+  /** 兑换：已过发放截止日期 */
+  ISSUE_DEADLINE_PASSED: 'ISSUE_DEADLINE_PASSED',
   // H6 数据隔离
   STORE_NOT_OWNED: 'STORE_NOT_OWNED',
   FORBIDDEN_SCOPE: 'FORBIDDEN_SCOPE',
@@ -122,6 +130,8 @@ export const ReasonCode = {
   REDEMPTION_ALREADY_REVERSED: 'REDEMPTION_ALREADY_REVERSED',
   // 冲正超窗：附属 / 店员只能冲正 24 小时内的记录，超时需主体商家操作
   REVERSE_WINDOW_EXPIRED: 'REVERSE_WINDOW_EXPIRED',
+  // 小程序会员码票据过期 / 无效（5 分钟短时效，防截图盗刷）
+  MEMBER_QR_EXPIRED: 'MEMBER_QR_EXPIRED',
   // 核销 / 校验必须明确门店（店员未绑门店且未传 storeId）
   STORE_REQUIRED: 'STORE_REQUIRED',
   // S2.2 券码预生成 + 券实例发放
@@ -144,6 +154,10 @@ export const ReasonCode = {
   POINT_RULE_ALREADY_ACTIVE: 'POINT_RULE_ALREADY_ACTIVE',
   // 积分账户不存在（该用户还没有任何积分流水）
   POINT_ACCOUNT_NOT_FOUND: 'POINT_ACCOUNT_NOT_FOUND',
+  // 多联盟：发分必须指定联盟；商家不属于该联盟
+  ALLIANCE_ID_REQUIRED: 'ALLIANCE_ID_REQUIRED',
+  ALLIANCE_NOT_FOUND: 'ALLIANCE_NOT_FOUND',
+  MERCHANT_NOT_IN_ALLIANCE: 'MERCHANT_NOT_IN_ALLIANCE',
   // 消费录单送积分必须带订单（无订单则「一单只送一次积分」的唯一索引无从生效）
   ORDER_ID_REQUIRED: 'ORDER_ID_REQUIRED',
   // S3.2 积分兑换
@@ -153,6 +167,10 @@ export const ReasonCode = {
   TEMPLATE_NOT_EXCHANGEABLE: 'TEMPLATE_NOT_EXCHANGEABLE',
   // 可用积分不足：含「有余额但批次已过期」这种情况（过期积分不能花）
   BALANCE_NOT_ENOUGH: 'BALANCE_NOT_ENOUGH',
+  // 多联盟交叉：附属券只能用主体消费获得的积分（sourceRole=MAIN）兑换
+  SUB_COUPON_REQUIRES_MAIN_POINTS: 'SUB_COUPON_REQUIRES_MAIN_POINTS',
+  // 兑换指定的 allianceId 与券模板所属联盟不一致
+  ALLIANCE_MISMATCH: 'ALLIANCE_MISMATCH',
   // 人工调整金额非法（0 / 正向调整超出上限）
   INVALID_ADJUST_AMOUNT: 'INVALID_ADJUST_AMOUNT',
   // S3.4 订单管理 / 异常订单处理

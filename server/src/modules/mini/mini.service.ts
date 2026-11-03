@@ -1,11 +1,15 @@
 import { Injectable } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { BizException, ReasonCode } from '../../common/exceptions/biz.exception';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { JwtPayload } from '../auth/jwt-payload';
 import { UserJwtPayload } from '../auth/user-jwt-payload';
 
-const MERCHANT_TABS = ['workbench', 'verify', 'notification', 'profile'] as const;
+const MERCHANT_TABS = ['workbench', 'ai', 'verify', 'profile'] as const;
 const MEMBER_TABS = ['home', 'wallet', 'mall', 'profile'] as const;
+
+/** 会员码票据有效期：5 分钟。截图/拍照转发超过该时长即失效。 */
+const MEMBER_QR_TTL_SECONDS = 300;
 
 export interface MiniProfile {
   name: string;
@@ -22,7 +26,10 @@ export interface MiniBootstrap {
 
 @Injectable()
 export class MiniService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwt: JwtService,
+  ) {}
 
   async bootstrap(user: UserJwtPayload | JwtPayload): Promise<MiniBootstrap> {
     if (this.isUser(user)) return this.bootstrapUser(user);
@@ -114,6 +121,10 @@ export class MiniService {
         _sum: { amount: true },
       }),
     ]);
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id: actor.merchantId },
+      select: { type: true },
+    });
     return {
       greeting: this.greeting(),
       bossName: this.bossName(actor.displayName),
@@ -121,10 +132,238 @@ export class MiniService {
       storeId: actor.defaultStoreId,
       merchantId: actor.merchantId,
       merchantName: actor.merchantName,
+      merchantType: merchant?.type === 'MAIN' ? 'MAIN' : 'SUB',
       today: {
         redemptions,
         pointsIssued: Math.abs(Number(pointAgg._sum.amount ?? 0)),
       },
+    };
+  }
+
+  /**
+   * 扫会员码后的收银台：
+   * - 会员脱敏信息
+   * - 该会员在本联盟/本店可用的未使用券
+   * - 本店可积分兑换的已上架券模板（无券也能当场兑）
+   * - 会员可用积分
+   */
+  /**
+   * 会员码票据：5 分钟有效的短 JWT。
+   * 载荷只有 { sub, typ: 'mqr' }，不带 kind，因此任何守卫都不会把它当成登录令牌；
+   * 它唯一用途是让店员扫 member-desk 时反查 userId。
+   */
+  async issueMemberQr(user: UserJwtPayload | JwtPayload): Promise<{ ticket: string; expiresAt: string }> {
+    if (!this.isUser(user)) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '仅会员可以出示会员码');
+    }
+    const ticket = await this.jwt.signAsync(
+      { sub: user.userId, typ: 'mqr' },
+      { expiresIn: MEMBER_QR_TTL_SECONDS },
+    );
+    return {
+      ticket,
+      expiresAt: new Date(Date.now() + MEMBER_QR_TTL_SECONDS * 1000).toISOString(),
+    };
+  }
+
+  private async resolveTicketUserId(ticket: string): Promise<number> {
+    let payload: { sub?: number; typ?: string };
+    try {
+      payload = await this.jwt.verifyAsync<{ sub?: number; typ?: string }>(ticket);
+    } catch {
+      throw BizException.unauthorized(
+        ReasonCode.MEMBER_QR_EXPIRED,
+        '会员码已过期或无效，请让对方刷新后再扫',
+      );
+    }
+    if (payload?.typ !== 'mqr' || !Number.isInteger(payload.sub)) {
+      throw BizException.unauthorized(
+        ReasonCode.MEMBER_QR_EXPIRED,
+        '会员码无效，请让对方刷新后再扫',
+      );
+    }
+    return payload.sub as number;
+  }
+
+  async memberDesk(
+    user: UserJwtPayload | JwtPayload,
+    target: { userId?: number; ticket?: string },
+  ) {
+    const actor = await this.requireMerchant(user);
+    const userId = target.ticket ? await this.resolveTicketUserId(target.ticket) : target.userId;
+    if (!userId || !Number.isInteger(userId)) {
+      throw BizException.badRequest('MEMBER_TARGET_REQUIRED', '缺少会员标识，请重新扫码');
+    }
+    const targetUser = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, nickname: true, phone: true, status: true },
+    });
+    if (!targetUser || targetUser.status !== 'ACTIVE') {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '会员不存在或已停用');
+    }
+    const phone = targetUser.phone || '';
+    const maskedPhone =
+      phone.length >= 7 && !phone.startsWith('wx_')
+        ? `${phone.slice(0, 3)}****${phone.slice(-4)}`
+        : phone.startsWith('wx_')
+          ? '微信用户'
+          : phone || '未绑定手机';
+    const name =
+      targetUser.nickname && !targetUser.nickname.startsWith('wx_')
+        ? targetUser.nickname
+        : maskedPhone === '微信用户'
+          ? '微信会员'
+          : `${maskedPhone.slice(0, 1)}**`;
+
+    const self = await this.prisma.merchant.findUnique({
+      where: { id: actor.merchantId },
+      select: { id: true, type: true, parentId: true },
+    });
+    const mainId = self?.type === 'MAIN' ? self.id : self?.parentId ?? null;
+    const merchantIds = actor.merchantIds || [actor.merchantId];
+    const now = new Date();
+
+    const [coupons, templates, pointRows] = await Promise.all([
+      this.prisma.couponInstance.findMany({
+        where: {
+          userId,
+          status: 'UNUSED',
+          expireAt: { gt: now },
+          template: {
+            OR: [
+              { ownerMerchantId: { in: merchantIds } },
+              ...(mainId
+                ? [{ ownerType: 'MAIN_COUPON' as const, ownerMerchantId: mainId }]
+                : []),
+            ],
+          },
+        },
+        select: {
+          id: true,
+          code: true,
+          expireAt: true,
+          template: {
+            select: {
+              id: true,
+              name: true,
+              faceValue: true,
+              thresholdAmount: true,
+              pointsCost: true,
+            },
+          },
+        },
+        orderBy: { expireAt: 'asc' },
+        take: 50,
+      }),
+      this.prisma.couponTemplate.findMany({
+        where: {
+          status: 'PUBLISHED',
+          pointsCost: { gt: 0 },
+          OR: [
+            { ownerMerchantId: { in: merchantIds } },
+            { creatorMerchantId: actor.merchantId },
+            ...(mainId ? [{ ownerType: 'MAIN_COUPON' as const, ownerMerchantId: mainId }] : []),
+          ],
+        },
+        select: {
+          id: true,
+          name: true,
+          faceValue: true,
+          thresholdAmount: true,
+          pointsCost: true,
+          totalStock: true,
+          issuedCount: true,
+        },
+        orderBy: { id: 'asc' },
+        take: 40,
+      }),
+      this.prisma.pointTransaction.findMany({
+        where: {
+          userId,
+          remainingAmount: { gt: 0 },
+          OR: [{ expireAt: null }, { expireAt: { gt: now } }],
+        },
+        select: { remainingAmount: true },
+      }),
+    ]);
+
+    const pointsAvailable = pointRows.reduce((sum, row) => sum + row.remainingAmount, 0);
+
+    return {
+      member: { userId: targetUser.id, name, phone: maskedPhone },
+      storeId: actor.defaultStoreId,
+      storeName: actor.placeName,
+      merchantId: actor.merchantId,
+      pointsAvailable,
+      coupons: coupons.map((row) => ({
+        id: row.id,
+        code: row.code,
+        expireAt: row.expireAt,
+        templateId: row.template.id,
+        name: row.template.name,
+        faceValue: Number(row.template.faceValue),
+        thresholdAmount: Number(row.template.thresholdAmount),
+      })),
+      exchangeTemplates: templates.map((row) => ({
+        id: row.id,
+        name: row.name,
+        faceValue: Number(row.faceValue),
+        thresholdAmount: Number(row.thresholdAmount),
+        pointsCost: row.pointsCost,
+        remainingStock: Math.max(row.totalStock - row.issuedCount, 0),
+      })),
+    };
+  }
+
+  /** 发券页：联盟商家列表 + 主体/附属身份（附属只能发主体券） */
+  async issueOptions(user: UserJwtPayload | JwtPayload) {
+    const actor = await this.requireMerchant(user);
+    const self = await this.prisma.merchant.findUnique({
+      where: { id: actor.merchantId },
+      select: { id: true, name: true, type: true },
+    });
+    if (!self) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '当前账号不是商家');
+    }
+    const isMain = self.type === 'MAIN';
+    let merchants: Array<{ id: number; name: string; role: 'MAIN' | 'SUB' }> = [
+      { id: self.id, name: self.name, role: isMain ? 'MAIN' : 'SUB' },
+    ];
+    if (isMain) {
+      const children = await this.prisma.merchant.findMany({
+        where: { parentId: self.id, status: 'APPROVED' },
+        select: { id: true, name: true },
+        orderBy: { id: 'asc' },
+      });
+      merchants = [
+        { id: self.id, name: self.name, role: 'MAIN' },
+        ...children.map((row) => ({ id: row.id, name: row.name, role: 'SUB' as const })),
+      ];
+    }
+    const perms = new Set(('permissions' in user && user.permissions) || []);
+    const hasIssuePerm =
+      perms.has('coupon:issue-main') ||
+      perms.has('coupon:issue') ||
+      perms.has('coupon:create');
+    let canQuickCreate = false;
+    if (hasIssuePerm && isMain) {
+      canQuickCreate = true;
+    } else if (hasIssuePerm && !isMain) {
+      const auth = await this.prisma.merchantAuthorization.findFirst({
+        where: { subMerchantId: self.id, status: 'ENABLED', authType: 'ISSUE_MAIN_COUPON' },
+        select: { id: true },
+      });
+      canQuickCreate = !!auth;
+    }
+
+    return {
+      merchantType: isMain ? ('MAIN' as const) : ('SUB' as const),
+      merchantId: self.id,
+      merchantName: self.name,
+      onlyMainCoupons: !isMain,
+      /** 主体/已授权附属且具备发券权限码时可快速建券 */
+      canQuickCreate,
+      merchants,
     };
   }
 
@@ -163,6 +402,350 @@ export class MiniService {
     const score = Math.max(0, Math.min(100, Math.round(volume + frequency + margin)));
     const cashMonths = discount > 0 ? Math.round((pay / discount) * 10) / 10 : null;
     return { bound: true, has_data: true, score, cash_months: cashMonths };
+  }
+
+  /** 主体：自己在中心，附属绕行。附属/店员：本店在中心，本月到店客人绕行。 */
+  async merchantGalaxy(user: UserJwtPayload | JwtPayload) {
+    const actor = await this.requireMerchant(user);
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id: actor.merchantId },
+      select: { id: true, name: true, type: true },
+    });
+    if (!merchant) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '当前账号不是商家');
+    }
+    if (merchant.type === 'MAIN') return this.mainGalaxy(merchant.id, merchant.name);
+    return this.guestGalaxy(actor.merchantId, actor.storeId, actor.placeName);
+  }
+
+  /** 会员侧：去过的门店优先，其余营业中的附属门店作为可到店。 */
+  async memberPlaces(user: UserJwtPayload | JwtPayload) {
+    if (!this.isUser(user)) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '请用会员身份查看附近商家');
+    }
+    const visits = await this.prisma.order.groupBy({
+      by: ['merchantId'],
+      where: { userId: user.userId, status: 'NORMAL', orderType: 'CONSUME' },
+      _max: { consumeTime: true },
+    });
+    const visited = new Set(visits.map((row) => row.merchantId));
+    const stores = await this.prisma.store.findMany({
+      where: { status: 'OPEN', merchant: { status: 'APPROVED' } },
+      select: {
+        id: true,
+        name: true,
+        address: true,
+        district: true,
+        businessHours: true,
+        merchantId: true,
+        merchant: { select: { name: true, parentId: true, type: true } },
+      },
+      orderBy: { id: 'asc' },
+      take: 24,
+    });
+    const places = stores
+      .map((store) => ({
+        storeId: store.id,
+        merchantId: store.merchantId,
+        name: store.name,
+        merchantName: store.merchant.name,
+        address: [store.district, store.address].filter(Boolean).join(' '),
+        hours: store.businessHours || '',
+        visited: visited.has(store.merchantId),
+      }))
+      .sort((a, b) => Number(b.visited) - Number(a.visited));
+    return { places };
+  }
+
+  /**
+   * 会员侧：列出可用商家联盟，以及每个联盟里有哪些商家（主体 + 已通过附属）。
+   * 暂无定位时按已审核主体联盟全量返回，便于 C 端看清「联盟有几家、分别是谁」。
+   */
+  async memberAlliances(user: UserJwtPayload | JwtPayload) {
+    if (!this.isUser(user)) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '请用会员身份查看联盟');
+    }
+    const mains = await this.prisma.merchant.findMany({
+      where: { type: 'MAIN', status: 'APPROVED' },
+      select: {
+        id: true,
+        name: true,
+        city: true,
+        district: true,
+        address: true,
+      },
+      orderBy: { id: 'asc' },
+      take: 20,
+    });
+    if (!mains.length) return { alliances: [], total: 0 };
+
+    const mainIds = mains.map((row) => row.id);
+    const [subs, stores] = await Promise.all([
+      this.prisma.merchant.findMany({
+        where: { parentId: { in: mainIds }, status: 'APPROVED' },
+        select: {
+          id: true,
+          name: true,
+          parentId: true,
+          city: true,
+          district: true,
+          address: true,
+        },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.store.findMany({
+        where: {
+          status: 'OPEN',
+          merchant: {
+            status: 'APPROVED',
+            OR: [{ id: { in: mainIds } }, { parentId: { in: mainIds } }],
+          },
+        },
+        select: {
+          id: true,
+          name: true,
+          merchantId: true,
+          district: true,
+          address: true,
+          businessHours: true,
+        },
+        orderBy: { id: 'asc' },
+      }),
+    ]);
+
+    const storesOf = new Map<number, typeof stores>();
+    stores.forEach((store) => {
+      const bucket = storesOf.get(store.merchantId) || [];
+      bucket.push(store);
+      storesOf.set(store.merchantId, bucket);
+    });
+
+    const subsOf = new Map<number, typeof subs>();
+    subs.forEach((row) => {
+      if (!row.parentId) return;
+      const bucket = subsOf.get(row.parentId) || [];
+      bucket.push(row);
+      subsOf.set(row.parentId, bucket);
+    });
+
+    const toPlace = (merchant: {
+      id: number;
+      name: string;
+      city?: string | null;
+      district?: string | null;
+      address?: string | null;
+    }, role: 'MAIN' | 'SUB') => {
+      const shopList = storesOf.get(merchant.id) || [];
+      const primary = shopList[0];
+      const address =
+        (primary
+          ? [primary.district, primary.address].filter(Boolean).join(' ')
+          : [merchant.city, merchant.district, merchant.address].filter(Boolean).join(' ')) || '';
+      return {
+        id: merchant.id,
+        name: merchant.name,
+        role,
+        storeId: primary?.id ?? null,
+        storeName: primary?.name || '',
+        address,
+        hours: primary?.businessHours || '',
+        storeCount: shopList.length,
+      };
+    };
+
+    const alliances = mains.map((main) => {
+      const children = subsOf.get(main.id) || [];
+      const merchants = [toPlace(main, 'MAIN'), ...children.map((row) => toPlace(row, 'SUB'))];
+      return {
+        id: main.id,
+        name: main.name,
+        city: main.city || '',
+        merchantCount: merchants.length,
+        merchants,
+      };
+    });
+
+    return {
+      total: alliances.length,
+      alliances,
+    };
+  }
+
+  /** 会员看到的是联盟：主体在中心，已通过的附属绕行，并带上可到店的门店。 */
+  async publicGalaxy(user: UserJwtPayload | JwtPayload, merchantId: number) {
+    if (!this.isUser(user)) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '请用会员身份查看星系');
+    }
+    const target = await this.prisma.merchant.findUnique({
+      where: { id: merchantId },
+      select: { id: true, name: true, type: true, parentId: true, status: true },
+    });
+    if (!target || target.status !== 'APPROVED') {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '这家商家还不能查看');
+    }
+    const mainId = target.type === 'MAIN' ? target.id : target.parentId;
+    if (!mainId) {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '这家商家还没有加入联盟');
+    }
+    const main = await this.prisma.merchant.findUnique({
+      where: { id: mainId },
+      select: { id: true, name: true, status: true },
+    });
+    if (!main || main.status !== 'APPROVED') {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '联盟主体还不可用');
+    }
+    const subs = await this.prisma.merchant.findMany({
+      where: { parentId: main.id, status: 'APPROVED' },
+      select: { id: true, name: true, status: true },
+      orderBy: { id: 'asc' },
+    });
+    const ids = [main.id, ...subs.map((row) => row.id)];
+    const agg = await this.monthAgg(ids);
+    const stores = await this.prisma.store.findMany({
+      where: { merchantId: { in: subs.length ? subs.map((row) => row.id) : [main.id] }, status: 'OPEN' },
+      select: { id: true, merchantId: true, name: true, address: true, district: true, businessHours: true },
+      orderBy: { id: 'asc' },
+    });
+    const storeOf = new Map<number, (typeof stores)[number]>();
+    stores.forEach((store) => {
+      if (!storeOf.has(store.merchantId)) storeOf.set(store.merchantId, store);
+    });
+    const planets = subs
+      .map((row) => {
+        const stat = agg.get(row.id);
+        const store = storeOf.get(row.id);
+        return {
+          id: row.id,
+          name: row.name,
+          status: row.status,
+          monthAmount: stat?.amount ?? 0,
+          orderCount: stat?.count ?? 0,
+          storeId: store?.id ?? null,
+          storeName: store?.name ?? '',
+          address: store ? [store.district, store.address].filter(Boolean).join(' ') : '',
+          hours: store?.businessHours || '',
+        };
+      })
+      .sort((a, b) => b.monthAmount - a.monthAmount)
+      .slice(0, 40);
+    return {
+      mode: 'MAIN' as const,
+      focusId: target.type === 'MAIN' ? planets[0]?.id ?? main.id : target.id,
+      center: {
+        id: main.id,
+        name: main.name,
+        monthAmount: ids.reduce((sum, id) => sum + (agg.get(id)?.amount ?? 0), 0),
+        monthOrderCount: ids.reduce((sum, id) => sum + (agg.get(id)?.count ?? 0), 0),
+        planetCount: subs.length,
+      },
+      planets,
+    };
+  }
+
+  private async mainGalaxy(merchantId: number, name: string) {
+    const subs = await this.prisma.merchant.findMany({
+      where: { parentId: merchantId },
+      select: { id: true, name: true, status: true },
+      orderBy: { id: 'asc' },
+    });
+    const ids = [merchantId, ...subs.map((row) => row.id)];
+    const agg = await this.monthAgg(ids);
+    const planets = subs
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        status: row.status,
+        kind: 'merchant' as const,
+        monthAmount: agg.get(row.id)?.amount ?? 0,
+        orderCount: agg.get(row.id)?.count ?? 0,
+      }))
+      .sort((a, b) => b.monthAmount - a.monthAmount)
+      .slice(0, 8);
+    return {
+      mode: 'MAIN' as const,
+      center: {
+        id: merchantId,
+        name,
+        monthAmount: ids.reduce((sum, id) => sum + (agg.get(id)?.amount ?? 0), 0),
+        monthOrderCount: ids.reduce((sum, id) => sum + (agg.get(id)?.count ?? 0), 0),
+        planetCount: subs.length,
+      },
+      planets,
+    };
+  }
+
+  private async guestGalaxy(merchantId: number, storeId: number | null, placeName: string) {
+    const monthStart = this.monthStart();
+    const rows = await this.prisma.order.groupBy({
+      by: ['userId'],
+      where: {
+        merchantId,
+        status: 'NORMAL',
+        orderType: 'CONSUME',
+        consumeTime: { gte: monthStart },
+        ...(storeId ? { storeId } : {}),
+      },
+      _sum: { payAmount: true },
+      _count: { _all: true },
+      orderBy: { _sum: { payAmount: 'desc' } },
+      take: 8,
+    });
+    const users = rows.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: rows.map((row) => row.userId) } },
+          select: { id: true, phone: true, nickname: true },
+        })
+      : [];
+    const named = new Map(users.map((row) => [row.id, row]));
+    const orderCount = rows.reduce((sum, row) => sum + row._count._all, 0);
+    const monthAmount = rows.reduce((sum, row) => sum + Number(row._sum.payAmount ?? 0), 0);
+    return {
+      mode: 'SUB' as const,
+      center: {
+        id: merchantId,
+        name: placeName,
+        monthAmount,
+        monthOrderCount: orderCount,
+        planetCount: rows.length,
+      },
+      planets: rows.map((row) => {
+        const person = named.get(row.userId);
+        return {
+          id: row.userId,
+          name: this.maskGuest(person?.nickname, person?.phone),
+          status: 'GUEST',
+          kind: 'guest' as const,
+          monthAmount: Number(row._sum.payAmount ?? 0),
+          orderCount: row._count._all,
+        };
+      }),
+    };
+  }
+
+  private monthStart() {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  }
+
+  private async monthAgg(merchantIds: number[]) {
+    if (!merchantIds.length) return new Map<number, { amount: number; count: number }>();
+    const rows = await this.prisma.order.groupBy({
+      by: ['merchantId'],
+      where: {
+        consumeTime: { gte: this.monthStart() },
+        status: 'NORMAL',
+        merchantId: { in: merchantIds },
+      },
+      _sum: { payAmount: true },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((row) => [row.merchantId, { amount: Number(row._sum.payAmount ?? 0), count: row._count._all }]));
+  }
+
+  private maskGuest(nickname: string | null | undefined, phone: string | null | undefined) {
+    if (nickname && !nickname.startsWith('wx_')) return nickname;
+    if (!phone || phone.startsWith('wx_')) return '微信客人';
+    return phone.replace(/(\d{3})\d{4}(\d{4})/, '$1****$2');
   }
 
   private async requireMerchant(user: UserJwtPayload | JwtPayload) {
