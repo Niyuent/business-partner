@@ -37,7 +37,7 @@ function explain(error: unknown, fallback: string) {
     showNet.value = true;
     return (
       `${base}\n当前 ${apiBaseUrl()}\n` +
-      '① 详情里勾选「不校验合法域名」；② 模拟器用 127.0.0.1；③ 真机预览用局域网 IP。'
+      '① 详情 → 本地设置 勾选「不校验合法域名」；② 本机后端 3000 端口需在运行；③ 真机预览用局域网 IP。'
     );
   }
   return base;
