@@ -43,10 +43,31 @@ function explain(error: unknown, fallback: string) {
   return base;
 }
 
+type ProbeResult = { ok: boolean; ms: number; detail: string };
+
+/**
+ * 给探活加硬超时兜底。
+ * probeApi 自身已有 8s timeout，但真机弱网/丢包场景下 fail 回调可能不触发，
+ * 界面就会永远停在「正在检测接口…」。这里保证无论底层如何，到点必有结论。
+ */
+function withHardTimeout(task: Promise<ProbeResult>, ms: number): Promise<ProbeResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: ProbeResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, ms, detail: `超时 ${ms}ms 无响应` }), ms);
+    void task.then(finish).catch(() => finish({ ok: false, ms, detail: '请求异常' }));
+  });
+}
+
 async function runProbe() {
   probeText.value = '正在检测接口…';
   probeOk.value = null;
-  const result = await probeApi();
+  const result = await withHardTimeout(probeApi(), 10000);
   probeOk.value = result.ok;
   domainBlocked.value = !result.ok && /url not in domain list|合法域名/i.test(result.detail);
   if (result.ok) {
@@ -55,10 +76,14 @@ async function runProbe() {
   }
   showNet.value = true;
   if (domainBlocked.value) {
-    probeText.value = '域名校验拦截 → 勾选「不校验合法域名」后编译';
+    probeText.value = '域名校验拦截 → 勾选「不校验合法域名」后重新编译';
     return;
   }
-  probeText.value = `${result.detail}；可试局域网 ${DEV_LAN_HOST}`;
+  if (/超时|timeout|请求失败|网络请求失败/i.test(result.detail)) {
+    probeText.value = `连不上 ${apiHost()}（手机到电脑不通）→ 手机与电脑需同一 WiFi，或改用手机热点`;
+    return;
+  }
+  probeText.value = `${result.detail}；当前 ${apiHost()}，可试局域网 ${DEV_LAN_HOST}`;
 }
 
 function applyHost(host: string) {
@@ -124,6 +149,7 @@ onMounted(() => {
 
     <view v-if="IS_DEV && showNet" class="login__host">
       <view class="login__probe">{{ probeText }}</view>
+      <view class="login__probe login__probe--dim">请求 {{ apiBaseUrl() }}</view>
       <view v-if="domainBlocked" class="login__domain">{{ DOMAIN_TIP }}</view>
       <view class="login__host-row">
         <button class="login__chip" size="mini" hover-class="press" @tap.stop="applyHost('127.0.0.1')">
@@ -267,6 +293,7 @@ onMounted(() => {
   border: 1rpx solid rgba(255, 255, 255, 0.12);
 }
 .login__probe { font-size: 20rpx; color: rgba(255, 255, 255, 0.55); line-height: 1.6; }
+.login__probe--dim { font-size: 18rpx; color: rgba(255, 255, 255, 0.34); word-break: break-all; }
 .login__domain { margin-top: 8rpx; font-size: 20rpx; color: #ff9a9c; line-height: 1.6; }
 .login__host-row { display: flex; align-items: center; gap: 10rpx; margin-top: 14rpx; }
 .login__chip {
