@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditLogModule } from '../audit-log/audit-log.module';
+import { SubscriptionModule } from '../subscription/subscription.module';
 import { PointAccountController } from './point-account.controller';
 import { PointController, PointRuleController } from './point.controller';
 import { PointService } from './point.service';
@@ -14,7 +15,7 @@ import { TasksController } from './tasks.controller';
  * 且日志与业务改动同事务（要么一起提交，要么一起回滚）。
  */
 @Module({
-  imports: [AuditLogModule],
+  imports: [AuditLogModule, SubscriptionModule],
   controllers: [
     PointAccountController,
     PointTransactionController,

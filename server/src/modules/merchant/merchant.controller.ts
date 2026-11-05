@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   Ip,
@@ -25,7 +26,7 @@ import {
   QueryApplicationsDto,
   RejectApplicationDto,
 } from './dto/application.dto';
-import { QueryMerchantsDto, UpdateMerchantStatusDto } from './dto/merchant.dto';
+import { JoinAllianceDto, QueryMerchantsDto, UpdateMerchantStatusDto } from './dto/merchant.dto';
 
 /**
  * 商家与入驻审核
@@ -109,6 +110,38 @@ export class MerchantController {
   @ApiOperation({ summary: '商家列表（平台看全部，主体看自己+直属附属）' })
   list(@Query() query: QueryMerchantsDto, @CurrentUser() user: JwtPayload) {
     return this.merchants.list(query, user);
+  }
+
+  @Get(':id/alliances')
+  @Public()
+  @ApiOperation({
+    summary: '商家所属联盟列表（多联盟发分前选择）',
+    description:
+      '查询 merchant_alliances。公开可读（扫码发分页用）。返回联盟名、本店角色、同联盟其它商家示例，' +
+      '以及当前档位与联盟用量（初级 2 / 高级 10）。',
+  })
+  listAlliances(@Param('id', ParseIntPipe) id: number) {
+    return this.merchants.listAlliances(id);
+  }
+
+  @Post(':id/alliances')
+  @ApiOperation({ summary: '加入联盟（受档位上限与盟主会员状态约束）' })
+  joinAlliance(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: JoinAllianceDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.merchants.joinAlliance(id, dto.allianceId, user);
+  }
+
+  @Delete(':id/alliances/:allianceId')
+  @ApiOperation({ summary: '退出联盟（盟主不可退出自己的联盟）' })
+  quitAlliance(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('allianceId', ParseIntPipe) allianceId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.merchants.quitAlliance(id, allianceId, user);
   }
 
   @Get(':id')

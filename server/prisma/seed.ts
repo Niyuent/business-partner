@@ -8,6 +8,7 @@
  */
 import {
   AdminUserType,
+  AllianceRole,
   ApplyScope,
   AuthStatus,
   AuthType,
@@ -97,6 +98,9 @@ const ID = {
   TEMPLATE_SUB_4: 2001,
   // S2.1：专门留一张 DRAFT 模板，供「编辑 / 上架」用例直接写死（1004）
   TEMPLATE_MAIN_5_DRAFT: 1004,
+  /** 多联盟：星链商盟 / 城南商圈 */
+  ALLIANCE_XINGLIAN: 1,
+  ALLIANCE_CHENGNAN: 2,
 } as const;
 
 /**
@@ -136,6 +140,9 @@ async function main() {
   await prisma.merchantAuthorizationTemplate.deleteMany();
   await prisma.merchantAuthorization.deleteMany();
   await prisma.couponTemplate.deleteMany();
+  await prisma.merchantSubscription.deleteMany();
+  await prisma.merchantAlliance.deleteMany();
+  await prisma.alliance.deleteMany();
   await prisma.storeChangeRequest.deleteMany();
   await prisma.notification.deleteMany();
   await prisma.auditLog.deleteMany();
@@ -344,6 +351,13 @@ async function main() {
     ['notification:send', '发布站内信', 'notification'],
     // AI 经营日报手动补跑（追加在末尾，已有权限的固定主键不变；只随全量权限给主体/平台）
     ['ai:report:run', '生成经营日报', 'ai'],
+    // AI 经营问数对话（商家小程序 AI 面板；追加在末尾）
+    ['ai:chat', '经营问数对话', 'ai'],
+    // 计费：附属档位与主体会员（追加在末尾，既有权限主键不变）
+    ['subscription:view', '查看计费与档位', 'subscription'],
+    ['subscription:submit', '提交充值申请', 'subscription'],
+    ['subscription:confirm', '确认收款', 'subscription'],
+    ['subscription:cancel', '驳回充值申请', 'subscription'],
   ];
 
   const permissionSeeds: Array<{ id: number; code: string; name: string; group: string }> = [];
@@ -391,6 +405,11 @@ async function main() {
     // S4.3.2.1：附属可查看（数据隔离到自身）并导出报表
     'report:view',
     'report:export',
+    // AI 经营问数（小程序 AI 面板）
+    'ai:chat',
+    // 计费：附属可查看自己的档位与提交充值申请；确认收款权归主体/平台
+    'subscription:view',
+    'subscription:submit',
   ];
   // sub01 额外拥有：发放主体券（已授权）+ 冻结券 + 核销冲正（S2.3：误核销 / 订单取消要能当场退回）
   const sub1Perms = [
@@ -508,10 +527,89 @@ async function main() {
     },
   });
 
+
+  // ---------------------------------------------------------------- 多联盟
+  console.log('→ 创建联盟与商家归属 ...');
+  await prisma.alliance.create({
+    data: {
+      id: ID.ALLIANCE_XINGLIAN,
+      name: '星链商盟',
+      mainMerchantId: main.id,
+    },
+  });
+  await prisma.alliance.create({
+    data: {
+      id: ID.ALLIANCE_CHENGNAN,
+      name: '城南商圈',
+      mainMerchantId: sub1.id,
+    },
+  });
+  // 星链：主体 MAIN，附属全挂 SUB；城南：城南旗舰 MAIN，城西 SUB（多联盟演示）
+  await prisma.merchantAlliance.createMany({
+    data: [
+      { merchantId: main.id, allianceId: ID.ALLIANCE_XINGLIAN, role: AllianceRole.MAIN },
+      { merchantId: sub1.id, allianceId: ID.ALLIANCE_XINGLIAN, role: AllianceRole.SUB },
+      { merchantId: sub2.id, allianceId: ID.ALLIANCE_XINGLIAN, role: AllianceRole.SUB },
+      { merchantId: sub1.id, allianceId: ID.ALLIANCE_CHENGNAN, role: AllianceRole.MAIN },
+      { merchantId: sub2.id, allianceId: ID.ALLIANCE_CHENGNAN, role: AllianceRole.SUB },
+    ],
+  });
+
+  // ---------------------------------------------------------------- 计费订阅
+  //
+  // 演示口径：
+  // - 星链盟主（main）与城南盟主（sub1）各有一张年卡主体会员，保证演示期不会停服；
+  // - sub2 是高级合作商（19.9/月），用来展示亮紫标识与 10 个联盟的上限。
+  console.log('→ 创建计费订阅 ...');
+  {
+    const now = new Date();
+    const inOneMonth = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
+    const inOneYear = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
+    await prisma.merchantSubscription.createMany({
+      data: [
+        {
+          merchantId: main.id,
+          planType: 'MAIN_MEMBER',
+          period: 'YEAR',
+          amount: 418,
+          status: 'ACTIVE',
+          orderNo: 'MS-SEED-0001',
+          startsAt: now,
+          endsAt: inOneYear,
+          confirmedAt: now,
+        },
+        {
+          merchantId: sub1.id,
+          planType: 'MAIN_MEMBER',
+          period: 'YEAR',
+          amount: 418,
+          status: 'ACTIVE',
+          orderNo: 'MS-SEED-0002',
+          startsAt: now,
+          endsAt: inOneYear,
+          confirmedAt: now,
+        },
+        {
+          merchantId: sub2.id,
+          planType: 'SUB_TIER',
+          tier: 'ADVANCED',
+          period: 'MONTH',
+          amount: 19.9,
+          status: 'ACTIVE',
+          orderNo: 'MS-SEED-0003',
+          startsAt: now,
+          endsAt: inOneMonth,
+          confirmedAt: now,
+        },
+      ],
+    });
+  }
+
   // ---------------------------------------------------------------- 积分规则
   console.log('→ 创建积分规则 ...');
   await prisma.pointRule.create({
     data: {
+      allianceId: ID.ALLIANCE_XINGLIAN,
       merchantId: 0, // 平台级默认
       earnRatio: 1,
       minAmount: 1,
@@ -522,6 +620,7 @@ async function main() {
   });
   await prisma.pointRule.create({
     data: {
+      allianceId: ID.ALLIANCE_XINGLIAN,
       merchantId: main.id,
       earnRatio: 1,
       minAmount: 1,
@@ -536,6 +635,7 @@ async function main() {
   const t1 = await prisma.couponTemplate.create({
     data: {
       id: ID.TEMPLATE_MAIN_1,
+      allianceId: ID.ALLIANCE_XINGLIAN,
       creatorMerchantId: main.id,
       ownerMerchantId: main.id,
       ownerType: CouponOwnerType.MAIN_COUPON,
@@ -559,6 +659,7 @@ async function main() {
   const t2 = await prisma.couponTemplate.create({
     data: {
       id: ID.TEMPLATE_MAIN_2,
+      allianceId: ID.ALLIANCE_XINGLIAN,
       creatorMerchantId: main.id,
       ownerMerchantId: main.id,
       ownerType: CouponOwnerType.MAIN_COUPON,
@@ -581,6 +682,7 @@ async function main() {
   const t3 = await prisma.couponTemplate.create({
     data: {
       id: ID.TEMPLATE_MAIN_3,
+      allianceId: ID.ALLIANCE_XINGLIAN,
       creatorMerchantId: main.id,
       ownerMerchantId: main.id,
       ownerType: CouponOwnerType.MAIN_COUPON,
@@ -602,6 +704,7 @@ async function main() {
   const t4 = await prisma.couponTemplate.create({
     data: {
       id: ID.TEMPLATE_SUB_4,
+      allianceId: ID.ALLIANCE_XINGLIAN,
       creatorMerchantId: main.id, // H1：创建者始终为主体
       ownerMerchantId: sub1.id,
       ownerType: CouponOwnerType.SUB_COUPON,
@@ -625,6 +728,7 @@ async function main() {
   await prisma.couponTemplate.create({
     data: {
       id: ID.TEMPLATE_MAIN_5_DRAFT,
+      allianceId: ID.ALLIANCE_XINGLIAN,
       creatorMerchantId: main.id,
       ownerMerchantId: main.id,
       ownerType: CouponOwnerType.MAIN_COUPON,
@@ -740,6 +844,7 @@ async function main() {
 
   const accountZs = await prisma.pointAccount.create({
     data: {
+      allianceId: ID.ALLIANCE_XINGLIAN,
       userId: zhangsan.id,
       balance: 120,
       totalEarned: 160,
@@ -748,7 +853,9 @@ async function main() {
     },
   });
   const accountLs = await prisma.pointAccount.create({
-    data: { userId: lisi.id, balance: 30, totalEarned: 30, totalSpent: 0, totalExpired: 0 },
+    data: {
+      allianceId: ID.ALLIANCE_XINGLIAN,
+      userId: lisi.id, balance: 30, totalEarned: 30, totalSpent: 0, totalExpired: 0 },
   });
 
   // 张三：3 个 EARN 批次（其中 1 个已过期待清零，用于验收 A5） + 1 次消耗
@@ -756,6 +863,8 @@ async function main() {
     data: {
       userId: zhangsan.id,
       accountId: accountZs.id,
+      allianceId: ID.ALLIANCE_XINGLIAN,
+      sourceRole: AllianceRole.SUB,
       type: PointTxnType.EARN,
       amount: 80,
       remainingAmount: 80,
@@ -770,6 +879,8 @@ async function main() {
     data: {
       userId: zhangsan.id,
       accountId: accountZs.id,
+      allianceId: ID.ALLIANCE_XINGLIAN,
+      sourceRole: AllianceRole.SUB,
       type: PointTxnType.EARN,
       amount: 60,
       remainingAmount: 20, // 已被消耗 40
@@ -784,6 +895,7 @@ async function main() {
     data: {
       userId: zhangsan.id,
       accountId: accountZs.id,
+      allianceId: ID.ALLIANCE_XINGLIAN,
       type: PointTxnType.SPEND,
       amount: -40,
       remainingAmount: 0,
@@ -797,6 +909,8 @@ async function main() {
     data: {
       userId: zhangsan.id,
       accountId: accountZs.id,
+      allianceId: ID.ALLIANCE_XINGLIAN,
+      sourceRole: AllianceRole.SUB,
       type: PointTxnType.EARN,
       amount: 20,
       remainingAmount: 20,
@@ -812,6 +926,8 @@ async function main() {
     data: {
       userId: lisi.id,
       accountId: accountLs.id,
+      allianceId: ID.ALLIANCE_XINGLIAN,
+      sourceRole: AllianceRole.SUB,
       type: PointTxnType.EARN,
       amount: 30,
       remainingAmount: 30,
@@ -1148,8 +1264,9 @@ async function main() {
       },
     });
     const account = await prisma.pointAccount.create({
-      data: {
-        userId: demo.id,
+    data: {
+      allianceId: ID.ALLIANCE_XINGLIAN,
+      userId: demo.id,
         balance: earned - 5,
         totalEarned: earned,
         totalSpent: 5,
@@ -1160,7 +1277,9 @@ async function main() {
       data: {
         userId: demo.id,
         accountId: account.id,
-        type: PointTxnType.EARN,
+        allianceId: ID.ALLIANCE_XINGLIAN,
+      sourceRole: AllianceRole.SUB,
+      type: PointTxnType.EARN,
         amount: earned,
         remainingAmount: earned - 5,
         balanceAfter: earned,
@@ -1174,7 +1293,8 @@ async function main() {
       data: {
         userId: demo.id,
         accountId: account.id,
-        type: PointTxnType.SPEND,
+        allianceId: ID.ALLIANCE_XINGLIAN,
+      type: PointTxnType.SPEND,
         amount: -5,
         remainingAmount: 0,
         balanceAfter: earned - 5,

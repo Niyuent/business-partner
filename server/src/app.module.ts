@@ -19,6 +19,7 @@ import { PointModule } from './modules/point/point.module';
 import { OrderModule } from './modules/order/order.module';
 import { PurchaseModule } from './modules/purchase/purchase.module';
 import { SettlementModule } from './modules/settlement/settlement.module';
+import { SubscriptionModule } from './modules/subscription/subscription.module';
 import { ReportModule } from './modules/report/report.module';
 import { H5Module } from './modules/h5/h5.module';
 import { UserModule } from './modules/user/user.module';
@@ -63,6 +64,8 @@ import { MiniModule } from './modules/mini/mini.module';
     PurchaseModule,
     // S4.2：对账账单
     SettlementModule,
+    // 计费：附属档位（2/10 个联盟）与主体会员（38.8/109/209/418）
+    SubscriptionModule,
     // S4.3：报表中心（六张报表 + CSV 导出）与工作台（stats / trend / todo）
     ReportModule,
     // S5.1：C 端 / H5（微信登录、我的积分/券/兑换，仅 C 端令牌可访问）

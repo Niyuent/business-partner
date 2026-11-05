@@ -36,6 +36,36 @@ enum AllianceRole {
   SUB
 }
 
+/// 计费类型：
+/// - MAIN_MEMBER：主体商家会员（平台使用资格，38.8/月、109/季、209/半年、418/年）
+/// - SUB_TIER：附属商家档位（决定可加入联盟数量，19.9/月）
+enum MerchantPlanType {
+  MAIN_MEMBER
+  SUB_TIER
+}
+
+/// 附属商家档位：
+/// - PRIMARY 初级合作商，默认，最多 2 个联盟，标识黄色
+/// - ADVANCED 高级合作商，19.9/月，最多 10 个联盟，标识亮紫
+enum SubTier {
+  PRIMARY
+  ADVANCED
+}
+
+enum PlanPeriod {
+  MONTH
+  QUARTER
+  HALF_YEAR
+  YEAR
+}
+
+enum SubscriptionStatus {
+  PENDING   // 已提交，待后台确认收款
+  ACTIVE    // 已生效
+  EXPIRED   // 已到期
+  CANCELLED // 已取消/驳回
+}
+
 enum MerchantStatus {
   PENDING   // 1 待审核
   APPROVED  // 2 已通过
@@ -332,10 +362,48 @@ model Merchant {
   settlementReports SettlementReport[]
   alliancesAsMain Alliance[]          @relation("AllianceMain")
   allianceMemberships MerchantAlliance[]
+  subscriptions MerchantSubscription[]
 
   @@index([parentId, status])
   @@index([type, status])
   @@map("merchants")
+}
+
+/// 商家计费订单：档位（附属）与会员（主体）共用一张表。
+///
+/// 为什么不做两张表：两者的生命周期完全一致——提交申请（PENDING）→ 后台确认到账（ACTIVE）
+/// → 到期（EXPIRED），续费也只是在同一个商家上再插一条并顺延 endsAt。
+/// 拆成两张表会让「这个商家当前是否在服务期」变成一个跨表 union 判断，得不偿失。
+///
+/// 资金线下收款，系统只记录状态（与 purchase_records 的处理方式一致）。
+model MerchantSubscription {
+  id         Int      @id @default(autoincrement()) @db.UnsignedInt
+  merchantId Int      @db.UnsignedInt
+  planType   MerchantPlanType
+  /// 仅 SUB_TIER 有值；MAIN_MEMBER 恒为 null
+  tier       SubTier?
+  period     PlanPeriod
+  amount     Decimal  @db.Decimal(12, 2)
+  /// 生效区间：PENDING 时为空，确认收款时写入
+  startsAt   DateTime?
+  endsAt     DateTime?
+  status     SubscriptionStatus @default(PENDING)
+  orderNo    String   @unique @db.VarChar(32)
+  /// 预留：OFFLINE（后台确认）/ WXPAY（以后接支付回调写入）
+  payChannel String   @default("OFFLINE") @db.VarChar(16)
+  payRemark  String?  @db.VarChar(255)
+  confirmedById Int?  @db.UnsignedInt
+  confirmedAt   DateTime?
+  cancelledAt   DateTime?
+  remark     String?  @db.VarChar(255)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  merchant Merchant @relation(fields: [merchantId], references: [id])
+
+  @@index([merchantId, planType, status])
+  @@index([status, endsAt])
+  @@map("merchant_subscriptions")
 }
 
 model Store {

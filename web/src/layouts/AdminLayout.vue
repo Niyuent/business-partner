@@ -117,13 +117,13 @@ const MAIN_GROUPS: GroupDef[] = [
     index: 'group:merchant',
     title: '商家与授权',
     icon: Shop,
-    paths: ['/main/merchant-applications', '/main/merchants', '/main/authorizations', '/main/store-change-requests'],
+    paths: ['/main/merchant-applications', '/main/merchants', '/main/authorizations', '/main/store-change-requests', '/main/subscriptions'],
   },
   {
     index: 'group:coupon',
     title: '券与核销',
     icon: Ticket,
-    paths: ['/main/coupons', '/main/coupon-instances', '/main/redemptions'],
+    paths: ['/main/coupons', '/main/coupons/issue', '/main/coupon-instances', '/main/redemptions'],
   },
   {
     index: 'group:member',
@@ -159,6 +159,7 @@ const SUB_GROUPS: GroupDef[] = [
 
 const TITLE: Record<string, string> = {
   '/main/coupons': '代金券管理',
+  '/main/coupons/issue': '发放代金券',
   '/main/coupon-instances': '券实例',
   '/main/point-rules': '积分规则',
   '/main/orders/abnormal': '异常订单',

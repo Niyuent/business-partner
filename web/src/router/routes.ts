@@ -22,6 +22,7 @@ export const dashboardRoute: RouteRecordRaw = {
  * S2.1 追加：
  *   /main/coupons               券模板列表（coupon:view）
  *   /main/coupons/create        创建券模板（coupon:create）
+ *   /main/coupons/issue         主体发放自有券（coupon:issue）
  *   /main/coupons/:id           券模板详情 + 编辑 / 上下架（coupon:edit / coupon:publish）
  * 其余条目仍是 P(stage) 占位，随 S2.2–S5 推进替换。
  */
@@ -45,6 +46,12 @@ export const mainRoutes: RouteRecordRaw[] = [
     meta: { title: '授权管理', icon: 'Key', permission: 'authorization:view', stage: 'S1' },
   },
   {
+    path: '/main/subscriptions',
+    name: 'MainSubscriptions',
+    component: () => import('@/views/main/subscriptions.vue'),
+    meta: { title: '档位与充值', icon: 'Wallet', permission: 'subscription:view', stage: 'S6' },
+  },
+  {
     path: '/main/coupons',
     name: 'MainCoupons',
     component: () => import('@/views/main/coupons.vue'),
@@ -55,6 +62,12 @@ export const mainRoutes: RouteRecordRaw[] = [
     name: 'CouponCreate',
     component: () => import('@/views/main/coupon-create.vue'),
     meta: { title: '创建代金券', hidden: true, permission: 'coupon:create', stage: 'S2.1' },
+  },
+  {
+    path: '/main/coupons/issue',
+    name: 'MainCouponsIssue',
+    component: () => import('@/views/main/coupons-issue.vue'),
+    meta: { title: '发放代金券', icon: 'Present', permission: 'coupon:issue', stage: 'S2.2' },
   },
   {
     path: '/main/coupons/:id',

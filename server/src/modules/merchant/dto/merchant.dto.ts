@@ -55,3 +55,12 @@ export class UpdateMerchantStatusDto {
   @Length(1, 255)
   remark?: string;
 }
+
+/** 加入联盟（附属身份） */
+export class JoinAllianceDto {
+  @ApiProperty({ description: '目标联盟 id' })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  allianceId: number;
+}

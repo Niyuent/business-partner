@@ -19,6 +19,7 @@ import { BizException, ReasonCode } from '../../common/exceptions/biz.exception'
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../audit-log/audit.service';
 import { JwtPayload } from '../auth/jwt-payload';
+import { SubscriptionService } from '../subscription/subscription.service';
 import {
   AdjustPointsDto,
   EarnPointsDto,
@@ -43,9 +44,6 @@ const MAX_RETRY = 3;
 
 /** 临期判定窗口（天）：账户详情里「即将过期」的口径 */
 const EXPIRING_SOON_DAYS = 30;
-
-/** 可以作为「批次」被 FIFO 消耗的流水类型：只有它们持有 remainingAmount */
-const BATCH_TYPES: PointTxnType[] = [PointTxnType.EARN, PointTxnType.ADJUST, PointTxnType.REFUND];
 
 /**
  * 内部信号：账户版本被别人抢先改了，需要**整事务重跑**。
@@ -118,6 +116,7 @@ export class PointService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly subs: SubscriptionService,
   ) {}
 
   // ---------------------------------------------------------------- 账户查询
@@ -241,6 +240,30 @@ export class PointService {
     const alive = batches.filter((b) => !b.expireAt || b.expireAt > now);
     const expired = batches.filter((b) => b.expireAt && b.expireAt <= now);
     const totalBalance = allAccounts.reduce((s, a) => s + a.balance, 0);
+
+    // 桥店口径：发分商家同时属于多个联盟时，那几批分在每个联盟都能花。
+    // 一次性把「商家 → 所属联盟」取出来，避免在账户循环里反复查库。
+    const memberships = merchantIds.length
+      ? await this.prisma.merchantAlliance.findMany({
+          where: { merchantId: { in: merchantIds } },
+          select: { merchantId: true, allianceId: true },
+        })
+      : [];
+    const merchantAllianceMap = new Map<number, Set<number>>();
+    for (const m of memberships) {
+      const set = merchantAllianceMap.get(m.merchantId) ?? new Set<number>();
+      set.add(m.allianceId);
+      merchantAllianceMap.set(m.merchantId, set);
+    }
+    /** 某个联盟口径下真正可兑的积分（本联盟批次 + 桥店批次） */
+    const spendableOf = (allianceIdValue: number) =>
+      alive
+        .filter(
+          (b) =>
+            b.allianceId === allianceIdValue ||
+            (b.merchantId != null && merchantAllianceMap.get(b.merchantId)?.has(allianceIdValue)),
+        )
+        .reduce((s, b) => s + b.remainingAmount, 0);
     /** 主体发分（含历史 sourceRole 为空）→ 通用积分；附属发分 → 专属积分 */
     const roleOf = (role: AllianceRole | null | undefined) =>
       role === AllianceRole.SUB ? 'SUB' : 'MAIN';
@@ -299,6 +322,8 @@ export class PointService {
           totalEarned: a.totalEarned,
           totalSpent: a.totalSpent,
           available: poolAlive.reduce((s, b) => s + b.remainingAmount, 0),
+          /** 真正可兑（含桥店批次）；商城页必须用这个，否则会误判「积分不足」 */
+          spendable: spendableOf(a.allianceId),
           mainPoints: main,
           subPoints: sub,
           main_points: main,
@@ -630,11 +655,15 @@ export class PointService {
 
     const alliance = await this.prisma.alliance.findUnique({
       where: { id: allianceId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, mainMerchantId: true },
     });
     if (!alliance) {
       throw BizException.notFound(ReasonCode.ALLIANCE_NOT_FOUND, `联盟 #${allianceId} 不存在`);
     }
+
+    // 停服闸门：盟主会员到期 → 整个联盟停发（含联盟内附属商家）。
+    // 核销、兑换不做此校验：已发出去的分和券必须让用户花完。
+    await this.subs.assertMainMemberActive(alliance.mainMerchantId, '发分');
 
     const { merchantId, storeId } = await this.resolveMerchantStore(dto, user);
 
@@ -1072,24 +1101,15 @@ export class PointService {
     const policy: ExchangeConsumePolicy = isSubCoupon ? 'MAIN_ONLY' : 'SUB_FIRST';
 
     // ③ 按联盟 + sourceRole 预检可用积分
+    //
+    // 口径已扩到「桥店」：除了本联盟的批次，还包括**在本联盟旗下商家获得、
+    // 但记在别的联盟账户里的批次**。一家店同时挂 A、B 两个联盟时，
+    // 顾客在这家店拿到的分天然可以在两个联盟花（这是产品明确要求的）。
     const now = new Date();
-    const availableRows = await this.prisma.pointTransaction.findMany({
-      where: {
-        userId: dto.userId,
-        allianceId,
-        type: { in: BATCH_TYPES },
-        remainingAmount: { gt: 0 },
-        OR: [{ expireAt: null }, { expireAt: { gt: now } }],
-      },
-      select: { remainingAmount: true, sourceRole: true },
-    });
-    const totalAvailable = availableRows.reduce((s, r) => s + r.remainingAmount, 0);
-    const mainAvailable = availableRows
-      .filter((r) => r.sourceRole === AllianceRole.MAIN)
-      .reduce((s, r) => s + r.remainingAmount, 0);
-    const subAvailable = availableRows
-      .filter((r) => r.sourceRole === AllianceRole.SUB)
-      .reduce((s, r) => s + r.remainingAmount, 0);
+    const pool = await this.exchangePool(dto.userId, allianceId, now);
+    const totalAvailable = pool.total;
+    const mainAvailable = pool.main;
+    const subAvailable = pool.sub;
 
     if (isSubCoupon) {
       // 附属券：只能用主体消费获得的积分
@@ -1103,7 +1123,8 @@ export class PointService {
     } else if (totalAvailable < pointsCost) {
       throw BizException.conflict(
         ReasonCode.BALANCE_NOT_ENOUGH,
-        `可用积分不足：需 ${pointsCost}，联盟 #${allianceId} 未过期批次可用 ${totalAvailable}`,
+        `可用积分不足：需 ${pointsCost}，当前可兑 ${totalAvailable}` +
+          '（含同时属于本联盟的商家所发积分）',
       );
     }
 
@@ -1136,7 +1157,9 @@ export class PointService {
           }
 
           // ④ 按策略 FIFO 扣减（附属券只扣 MAIN；主体券优先扣 SUB）
-          const deductions = await this.consumeFifoForExchange(
+          //    跨联盟：批次可能记在别的联盟账户里，扣减与流水都要回到它自己的账户
+          const account = await this.ensureAccount(tx, dto.userId, allianceId);
+          const deductions = await this.consumeFifoForExchangeBridge(
             tx,
             dto.userId,
             allianceId,
@@ -1145,14 +1168,44 @@ export class PointService {
             policy,
           );
 
-          const account = await this.ensureAccount(tx, dto.userId, allianceId);
-          const balanceAfter = account.balance - pointsCost;
-          if (balanceAfter < 0) {
-            throw BizException.conflict(
-              ReasonCode.BALANCE_NOT_ENOUGH,
-              `可用积分不足：需 ${pointsCost}，当前余额 ${account.balance}`,
-            );
+          // 按账户分组：每个账户一次性乐观锁扣减，避免逐条更新版本号
+          const byAccount = new Map<number, typeof deductions>();
+          for (const d of deductions) {
+            const list = byAccount.get(d.accountId) ?? [];
+            list.push(d);
+            byAccount.set(d.accountId, list);
           }
+
+          const beforeBalance = new Map<number, number>();
+          const afterBalance = new Map<number, number>();
+          for (const [accountId, list] of byAccount) {
+            const acc = await tx.pointAccount.findUnique({
+              where: { id: accountId },
+              select: { id: true, balance: true, version: true },
+            });
+            if (!acc) {
+              throw BizException.conflict(
+                ReasonCode.POINT_ACCOUNT_NOT_FOUND,
+                `积分账户 #${accountId} 不存在`,
+              );
+            }
+            const spent = list.reduce((s, d) => s + d.amount, 0);
+            const next = acc.balance - spent;
+            if (next < 0) {
+              throw BizException.conflict(
+                ReasonCode.BALANCE_NOT_ENOUGH,
+                `可用积分不足：需从账户 #${accountId} 扣 ${spent}，当前余额 ${acc.balance}`,
+              );
+            }
+            const accAffected = await tx.$executeRaw(
+              Prisma.sql`UPDATE point_accounts SET balance = balance - ${spent}, totalSpent = totalSpent + ${spent}, version = version + 1 WHERE id = ${accountId} AND version = ${acc.version}`,
+            );
+            if (accAffected === 0) throw new ConcurrentSignal();
+            beforeBalance.set(accountId, acc.balance);
+            afterBalance.set(accountId, next);
+          }
+
+          const balanceAfter = afterBalance.get(account.id) ?? account.balance;
 
           // ⑥ 生成券实例：积分兑换来的券**归属主体商家**（券是主体的资产，只是发给用户）
           const expireAt = this.computeCouponExpireAt(template, now);
@@ -1175,9 +1228,10 @@ export class PointService {
           // ④-b SPEND 流水：**每个被扣批次一条**（而不是汇总成一条）。
           // 这样 S3.4 退款回退才能按「方案 A：退回原批次、保留原 expireAt」精确还原
           // ——汇总成一条就丢失了「这笔钱是从哪批扣的」，只能粗略地当成新批次退回。
-          let running = account.balance;
+          const running = new Map(beforeBalance);
           for (const d of deductions) {
-            running -= d.amount;
+            const next = (running.get(d.accountId) ?? 0) - d.amount;
+            running.set(d.accountId, next);
             const roleHint =
               d.sourceRole === AllianceRole.MAIN
                 ? '主体'
@@ -1187,12 +1241,13 @@ export class PointService {
             await tx.pointTransaction.create({
               data: {
                 userId: dto.userId,
-                accountId: account.id,
-                allianceId,
+                accountId: d.accountId,
+                // 流水跟随批次所属联盟，否则按联盟对账会串账
+                allianceId: d.allianceId,
                 type: PointTxnType.SPEND,
                 amount: -d.amount,
                 remainingAmount: 0,
-                balanceAfter: running,
+                balanceAfter: next,
                 merchantId: template.ownerMerchantId,
                 operatorId: user.sub,
                 relatedCouponInstanceId: instance.id,
@@ -1201,16 +1256,11 @@ export class PointService {
                 originBatchId: d.txnId,
                 remark:
                   dto.remark ??
-                  `积分兑换「${template.name}」（${roleHint}批次 #${d.txnId} 扣 ${d.amount}）`,
+                  `积分兑换「${template.name}」（${roleHint}批次 #${d.txnId} 扣 ${d.amount}` +
+                    (d.allianceId === allianceId ? '）' : `，来自联盟 #${d.allianceId}）`),
               },
             });
           }
-
-          // ⑦ 账户乐观锁扣减
-          const accAffected = await tx.$executeRaw(
-            Prisma.sql`UPDATE point_accounts SET balance = balance - ${pointsCost}, totalSpent = totalSpent + ${pointsCost}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
-          );
-          if (accAffected === 0) throw new ConcurrentSignal();
 
           // ⑧ 模板 issuedCount 条件更新（放在最后：它是「库存」这道闸门的最终落点，失败则前面全部回滚）
           const stockAffected = await tx.$executeRaw(
@@ -1581,12 +1631,169 @@ export class PointService {
     return this.applyFifoDeductions(ordered, points, tx, policy === 'MAIN_ONLY');
   }
 
+  /**
+   * 兑换可用积分池（含「桥店」跨联盟批次）。
+   *
+   * 判定口径：
+   * - 批次记在本联盟 → 可用（原有逻辑）；
+   * - 批次记在别的联盟，但**发分商家同时是本联盟成员** → 也可用。
+   *   这就是「同一家店挂两个联盟时，顾客在这家店拿的分两边都能花」的落点。
+   *   注意只按发分商家判断，不按当前门店：分是这家店给的，才享受这家店的桥。
+   */
+  private async exchangePool(userId: number, allianceId: number, now: Date) {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ remaining: bigint | number; sourceRole: AllianceRole | null }>
+    >(
+      Prisma.sql`
+        SELECT pt.remainingAmount AS remaining, pt.sourceRole AS sourceRole
+        FROM point_transactions pt
+        WHERE pt.userId = ${userId}
+          AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
+          AND pt.remainingAmount > 0
+          AND (pt.expireAt IS NULL OR pt.expireAt > ${now})
+          AND (
+            pt.allianceId = ${allianceId}
+            OR EXISTS (
+              SELECT 1 FROM merchant_alliances ma
+              WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
+            )
+          )`,
+    );
+    let total = 0;
+    let main = 0;
+    let sub = 0;
+    for (const r of rows) {
+      const v = Number(r.remaining);
+      total += v;
+      if (r.sourceRole === AllianceRole.MAIN) main += v;
+      else if (r.sourceRole === AllianceRole.SUB) sub += v;
+    }
+    return { total, main, sub };
+  }
+
+  /**
+   * 兑换专用 FIFO（跨联盟版）：
+   * 与 {@link consumeFifoForExchange} 同一套策略，但批次来自多个账户，
+   * 因此返回结果里带上 `accountId` / `allianceId`，供调用方把 SPEND 流水写回正确账户。
+   */
+  private async consumeFifoForExchangeBridge(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    allianceId: number,
+    points: number,
+    now: Date,
+    policy: ExchangeConsumePolicy,
+  ): Promise<Array<FifoDeduction & { accountId: number; allianceId: number }>> {
+    const raw = await tx.$queryRaw<
+      Array<{
+        id: bigint | number;
+        remainingAmount: number;
+        expireAt: Date | null;
+        sourceRole: AllianceRole | null;
+        accountId: bigint | number;
+        allianceId: bigint | number;
+      }>
+    >(
+      Prisma.sql`
+        SELECT pt.id, pt.remainingAmount, pt.expireAt, pt.sourceRole, pt.accountId, pt.allianceId
+        FROM point_transactions pt
+        WHERE pt.userId = ${userId}
+          AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
+          AND pt.remainingAmount > 0
+          AND (pt.expireAt IS NULL OR pt.expireAt > ${now})
+          AND (
+            pt.allianceId = ${allianceId}
+            OR EXISTS (
+              SELECT 1 FROM merchant_alliances ma
+              WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
+            )
+          )
+        ORDER BY (pt.expireAt IS NULL), pt.expireAt ASC, pt.id ASC
+        FOR UPDATE`,
+    );
+
+    const batches = raw.map((b) => ({
+      id: Number(b.id),
+      remainingAmount: Number(b.remainingAmount),
+      expireAt: b.expireAt,
+      sourceRole: b.sourceRole,
+      accountId: Number(b.accountId),
+      allianceId: Number(b.allianceId),
+    }));
+
+    const byExpire = (
+      a: { expireAt: Date | null; id: number },
+      b: { expireAt: Date | null; id: number },
+    ) => {
+      if (a.expireAt == null && b.expireAt == null) return a.id - b.id;
+      if (a.expireAt == null) return 1;
+      if (b.expireAt == null) return -1;
+      const d = a.expireAt.getTime() - b.expireAt.getTime();
+      return d !== 0 ? d : a.id - b.id;
+    };
+
+    let ordered: typeof batches;
+    if (policy === 'MAIN_ONLY') {
+      ordered = batches.filter((b) => b.sourceRole === AllianceRole.MAIN).sort(byExpire);
+    } else {
+      const sub = batches.filter((b) => b.sourceRole === AllianceRole.SUB).sort(byExpire);
+      const main = batches.filter((b) => b.sourceRole === AllianceRole.MAIN).sort(byExpire);
+      const legacy = batches.filter((b) => b.sourceRole == null).sort(byExpire);
+      ordered = [...sub, ...main, ...legacy];
+    }
+
+    const available = ordered.reduce((s, b) => s + b.remainingAmount, 0);
+    if (available < points) {
+      if (policy === 'MAIN_ONLY') {
+        throw BizException.forbidden(
+          ReasonCode.SUB_COUPON_REQUIRES_MAIN_POINTS,
+          `附属券只能用主体消费获得的积分兑换：需 ${points}，主体积分可用 ${available}`,
+        );
+      }
+      throw BizException.conflict(
+        ReasonCode.BALANCE_NOT_ENOUGH,
+        `可用积分不足：需 ${points}，未过期批次可用 ${available}（过期积分不可用于扣减）`,
+      );
+    }
+
+    const result: Array<FifoDeduction & { accountId: number; allianceId: number }> = [];
+    let need = points;
+    for (const b of ordered) {
+      if (need <= 0) break;
+      const take = Math.min(b.remainingAmount, need);
+      const affected = await tx.$executeRaw(
+        Prisma.sql`UPDATE point_transactions SET remainingAmount = remainingAmount - ${take} WHERE id = ${b.id} AND remainingAmount >= ${take}`,
+      );
+      if (affected === 0) {
+        throw BizException.conflict(ReasonCode.BALANCE_NOT_ENOUGH, '积分批次并发扣减冲突，请重试');
+      }
+      result.push({
+        txnId: b.id,
+        amount: take,
+        expireAt: b.expireAt,
+        sourceRole: b.sourceRole,
+        accountId: b.accountId,
+        allianceId: b.allianceId,
+      });
+      need -= take;
+    }
+    if (need > 0) {
+      throw BizException.conflict(
+        ReasonCode.BALANCE_NOT_ENOUGH,
+        `可用积分不足：还差 ${need} 分（FIFO 扣减中途发现批次不足）`,
+      );
+    }
+    return result;
+  }
+
   private async applyFifoDeductions(
     ordered: Array<{
       id: number;
       remainingAmount: number;
       expireAt: Date | null;
       sourceRole: AllianceRole | null;
+      accountId?: number;
+      allianceId?: number;
     }>,
     points: number,
     tx: Prisma.TransactionClient,
@@ -1663,31 +1870,47 @@ export class PointService {
     if (spends.length === 0) return { total: 0, details: [] };
 
     const userId = spends[0].userId;
-    const allianceId = spends[0].allianceId ?? DEFAULT_ALLIANCE_ID;
-    const account = await tx.pointAccount.findUnique({
-      where: { userId_allianceId: { userId, allianceId } },
-    });
-    if (!account) return { total: 0, details: [] };
 
+    // 一笔兑换可能跨账户扣减（桥店通兑），回退必须按 SPEND 行自己的 accountId 回到原账户，
+    // 否则积分会被记到「第一个联盟」头上，两个联盟的余额都会错。
+    const accounts = new Map<number, { balance: number; version: number; delta: number }>();
     let total = 0;
     const details: Array<{ sourceTxnId: number; amount: number }> = [];
-    let running = account.balance;
+
     for (const s of spends) {
       const take = -s.amount;
       const sourceId = s.originBatchId as number;
       await tx.$executeRaw(
         Prisma.sql`UPDATE point_transactions SET remainingAmount = remainingAmount + ${take} WHERE id = ${sourceId}`,
       );
-      running += take;
+
+      let acc = accounts.get(s.accountId);
+      if (!acc) {
+        const row = await tx.pointAccount.findUnique({
+          where: { id: s.accountId },
+          select: { balance: true, version: true },
+        });
+        if (!row) {
+          throw BizException.conflict(
+            ReasonCode.POINT_ACCOUNT_NOT_FOUND,
+            `积分账户 #${s.accountId} 不存在，无法回退`,
+          );
+        }
+        acc = { balance: row.balance, version: row.version, delta: 0 };
+        accounts.set(s.accountId, acc);
+      }
+      acc.balance += take;
+      acc.delta += take;
+
       await tx.pointTransaction.create({
         data: {
           userId,
-          accountId: account.id,
-          allianceId,
+          accountId: s.accountId,
+          allianceId: s.allianceId,
           type: PointTxnType.REFUND,
           amount: take,
           remainingAmount: 0,
-          balanceAfter: running,
+          balanceAfter: acc.balance,
           merchantId: s.merchantId,
           operatorId,
           relatedCouponInstanceId: couponInstanceId,
@@ -1699,9 +1922,10 @@ export class PointService {
       details.push({ sourceTxnId: sourceId, amount: take });
     }
 
-    if (total > 0) {
+    for (const [accountId, acc] of accounts) {
+      if (acc.delta <= 0) continue;
       const affected = await tx.$executeRaw(
-        Prisma.sql`UPDATE point_accounts SET balance = balance + ${total}, totalSpent = totalSpent - ${total}, version = version + 1 WHERE id = ${account.id} AND version = ${account.version}`,
+        Prisma.sql`UPDATE point_accounts SET balance = balance + ${acc.delta}, totalSpent = totalSpent - ${acc.delta}, version = version + 1 WHERE id = ${accountId} AND version = ${acc.version}`,
       );
       if (affected === 0) throw new ConcurrentSignal();
     }

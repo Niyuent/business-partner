@@ -1,12 +1,15 @@
 import { Module } from '@nestjs/common';
 import { AuditLogModule } from '../audit-log/audit-log.module';
 import { AuthorizationModule } from '../authorization/authorization.module';
+import { SubscriptionModule } from '../subscription/subscription.module';
 import { CouponCodeController } from './coupon-code.controller';
 import { CouponCodeService } from './coupon-code.service';
 import { CouponInstanceController } from './coupon-instance.controller';
 import { CouponInstanceService } from './coupon-instance.service';
 import { CouponTemplateController } from './coupon-template.controller';
 import { CouponTemplateService } from './coupon-template.service';
+import { QuickIssueController } from './quick-issue.controller';
+import { QuickIssueService } from './quick-issue.service';
 import { RedemptionController } from './redemption.controller';
 import { RedemptionService } from './redemption.service';
 
@@ -24,19 +27,27 @@ import { RedemptionService } from './redemption.service';
  * `AuthorizationModule` 是 S1.3 的依赖：发券走它的 `checkAuthorization()`（H2 三重校验）。
  */
 @Module({
-  imports: [AuditLogModule, AuthorizationModule],
+  imports: [AuditLogModule, AuthorizationModule, SubscriptionModule],
   controllers: [
     CouponTemplateController,
     CouponCodeController,
     CouponInstanceController,
     RedemptionController,
+    QuickIssueController,
   ],
   providers: [
     CouponTemplateService,
     CouponCodeService,
     CouponInstanceService,
     RedemptionService,
+    QuickIssueService,
   ],
-  exports: [CouponTemplateService, CouponCodeService, CouponInstanceService, RedemptionService],
+  exports: [
+    CouponTemplateService,
+    CouponCodeService,
+    CouponInstanceService,
+    RedemptionService,
+    QuickIssueService,
+  ],
 })
 export class CouponModule {}

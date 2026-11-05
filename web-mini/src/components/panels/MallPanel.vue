@@ -40,7 +40,11 @@ const currentAccount = computed(
   () => accounts.value.find((a) => a.allianceId === allianceId.value) || accounts.value[0],
 );
 const currentBalance = computed(
-  () => currentAccount.value?.available ?? currentAccount.value?.balance ?? balance.value,
+  () =>
+    currentAccount.value?.spendable ??
+    currentAccount.value?.available ??
+    currentAccount.value?.balance ??
+    balance.value,
 );
 /** 当前积分真正换得起的件数，比写「共 N 件」有用：一眼知道能换几个。 */
 const affordable = computed(() => list.value.filter((item) => currentBalance.value >= item.cost).length);
@@ -58,7 +62,7 @@ function pickDefaultAlliance(acc: Awaited<ReturnType<typeof fetchPointAccount>>)
   accounts.value = listAcc;
   const last = acc.lastEarnAllianceId;
   if (last && listAcc.some((a) => a.allianceId === last)) return last;
-  const withBal = listAcc.find((a) => (a.available ?? a.balance) > 0);
+  const withBal = listAcc.find((a) => (a.spendable ?? a.available ?? a.balance) > 0);
   return withBal?.allianceId || listAcc[0]?.allianceId || 1;
 }
 
@@ -149,8 +153,10 @@ function ask(item: MallRow) {
           requestId: `ex${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(0, 32),
         });
         if (currentAccount.value) {
-          currentAccount.value.available = Math.max(0, (currentAccount.value.available ?? currentAccount.value.balance) - item.cost);
-          currentAccount.value.balance = Math.max(0, currentAccount.value.balance - item.cost);
+          const acc = currentAccount.value;
+          if (typeof acc.spendable === 'number') acc.spendable = Math.max(0, acc.spendable - item.cost);
+          acc.available = Math.max(0, (acc.available ?? acc.balance) - item.cost);
+          acc.balance = Math.max(0, acc.balance - item.cost);
         }
         balance.value = Math.max(0, balance.value - item.cost);
         useWalletStore().warm('UNUSED', true).catch(() => undefined);

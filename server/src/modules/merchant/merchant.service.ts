@@ -7,6 +7,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { parseMerchantInviteCode } from '../../common/utils/invite-code';
 import { AuditService } from '../audit-log/audit.service';
 import { JwtPayload } from '../auth/jwt-payload';
+import { SubscriptionService } from '../subscription/subscription.service';
 import {
   ApproveApplicationDto,
   CreateApplicationDto,
@@ -35,6 +36,7 @@ export class MerchantService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly subs: SubscriptionService,
   ) {}
 
   // ---------------------------------------------------------------- 入驻申请
@@ -413,7 +415,134 @@ export class MerchantService {
         peerMerchantCount: peerTotal,
       });
     }
-    return { merchantId, merchantName: merchant.name, items: result };
+    const billing = await this.subs.billing(merchantId);
+    return {
+      merchantId,
+      merchantName: merchant.name,
+      billing,
+      items: result,
+    };
+  }
+
+  /**
+   * 加入联盟（附属身份）。
+   *
+   * 三道闸门，顺序有讲究：
+   * 1. 是否已是成员 —— 先挡重复提交，避免先扣配额再报错；
+   * 2. 档位上限 —— 初级 2 / 高级 10，超了直接拒；
+   * 3. 盟主会员是否有效 —— 盟主欠费的联盟不能再进人。
+   */
+  async joinAlliance(merchantId: number, allianceId: number, user: JwtPayload) {
+    await this.assertMerchantScope(merchantId, user);
+
+    const alliance = await this.prisma.alliance.findUnique({
+      where: { id: allianceId },
+      select: { id: true, name: true, mainMerchantId: true },
+    });
+    if (!alliance) {
+      throw BizException.notFound(ReasonCode.ALLIANCE_NOT_FOUND, `联盟 #${allianceId} 不存在`);
+    }
+    if (alliance.mainMerchantId === merchantId) {
+      throw BizException.badRequest(
+        ReasonCode.ALLIANCE_SELF_JOIN,
+        '该联盟由本店担任盟主，无需以附属身份加入',
+      );
+    }
+
+    const exists = await this.prisma.merchantAlliance.findUnique({
+      where: { merchantId_allianceId: { merchantId, allianceId } },
+    });
+    if (exists) {
+      throw BizException.conflict(
+        ReasonCode.ALLIANCE_ALREADY_JOINED,
+        `已加入联盟「${alliance.name}」，无需重复加入`,
+      );
+    }
+
+    const tier = await this.subs.subTierStatus(merchantId);
+    if (tier.allianceUsed >= tier.allianceLimit) {
+      throw BizException.forbidden(
+        ReasonCode.ALLIANCE_LIMIT_REACHED,
+        `当前档位「${tier.name}」最多加入 ${tier.allianceLimit} 个联盟（已加入 ${tier.allianceUsed} 个），` +
+          '升级到高级合作商可提升到 ' + 10 + ' 个',
+      );
+    }
+
+    await this.subs.assertMainMemberActive(alliance.mainMerchantId, '加盟');
+
+    await this.prisma.merchantAlliance.create({
+      data: { merchantId, allianceId, role: 'SUB' },
+    });
+
+    await this.audit.record({
+      operatorId: user.sub,
+      operatorType: user.userType,
+      module: 'merchant',
+      action: 'ALLIANCE_JOIN',
+      targetType: 'merchant_alliance',
+      targetId: allianceId,
+      after: { merchantId, allianceId, tier: tier.tier, limit: tier.allianceLimit },
+    });
+
+    return {
+      merchantId,
+      allianceId,
+      allianceName: alliance.name,
+      billing: await this.subs.billing(merchantId),
+    };
+  }
+
+  /** 退出联盟：盟主不能退出自己的联盟，需先转移或解散 */
+  async quitAlliance(merchantId: number, allianceId: number, user: JwtPayload) {
+    await this.assertMerchantScope(merchantId, user);
+
+    const membership = await this.prisma.merchantAlliance.findUnique({
+      where: { merchantId_allianceId: { merchantId, allianceId } },
+      include: { alliance: { select: { name: true } } },
+    });
+    if (!membership) {
+      throw BizException.notFound(
+        ReasonCode.RESOURCE_NOT_FOUND,
+        `商家 #${merchantId} 不属于联盟 #${allianceId}`,
+      );
+    }
+    if (membership.role === 'MAIN') {
+      throw BizException.forbidden(
+        ReasonCode.ALLIANCE_MAIN_CANNOT_QUIT,
+        '盟主不能退出自己的联盟，需先转移或解散',
+      );
+    }
+
+    await this.prisma.merchantAlliance.delete({
+      where: { merchantId_allianceId: { merchantId, allianceId } },
+    });
+    await this.audit.record({
+      operatorId: user.sub,
+      operatorType: user.userType,
+      module: 'merchant',
+      action: 'ALLIANCE_QUIT',
+      targetType: 'merchant_alliance',
+      targetId: allianceId,
+      before: { merchantId, allianceId, role: membership.role },
+    });
+
+    return {
+      merchantId,
+      allianceId,
+      allianceName: membership.alliance?.name ?? null,
+      billing: await this.subs.billing(merchantId),
+    };
+  }
+
+  /** 只能操作自己有权限的商家（平台不限，主体限自己+直属附属，附属限自己） */
+  private async assertMerchantScope(merchantId: number, user: JwtPayload) {
+    const merchant = await this.prisma.merchant.findFirst({
+      where: { id: merchantId, ...(await this.visibilityWhere(user)) },
+      select: { id: true },
+    });
+    if (!merchant) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '无权操作该商家的联盟归属');
+    }
   }
 
   /** 生成唯一商家编码 SUB-YYMM-XXXX */

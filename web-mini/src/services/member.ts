@@ -18,6 +18,8 @@ export interface AlliancePointAccount {
   totalEarned: number;
   totalSpent: number;
   available: number;
+  /** 真正可兑：本联盟批次 + 同时属于本联盟的商家所发积分（桥店口径） */
+  spendable?: number;
   /** 通用积分（主体发分，可在所有店换券） */
   mainPoints?: number;
   /** 专属积分（附属发分，仅主体店换券） */
