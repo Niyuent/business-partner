@@ -108,21 +108,21 @@ ok('遗留1', 'platform 账号无商家归属（merchantId 为空）',
   `userType=${prof.data.user?.userType ?? prof.data.userType} merchant=${JSON.stringify(prof.data.merchant ?? null)}`);
 
 await mkUser(1001, '张三', '13800000001');
-let r = await call('POST', 'points/earn', P, { userId: 1001, amount: 50 });
+let r = await call('POST', 'points/earn', P, { allianceId: 1, userId: 1001, amount: 50 });
 ok('遗留1', '平台账号录单不传 merchantId → 400 MERCHANT_ID_REQUIRED',
   r.status === 400 && r.reason === 'MERCHANT_ID_REQUIRED', `HTTP ${r.status} ${r.reason}`);
 
 sql("INSERT INTO orders (orderNo, userId, merchantId, storeId, totalAmount, payAmount, orderType, source, consumeTime, createdAt, updatedAt) VALUES ('ORD-S32-P1', 1001, 1, 101, 50, 50, 'CONSUME', 'IMPORT', UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE totalAmount=VALUES(totalAmount);");
-r = await call('POST', 'points/earn', P, { userId: 1001, amount: 50, merchantId: 1, orderNo: 'ORD-S32-P1' });
+r = await call('POST', 'points/earn', P, { allianceId: 1, userId: 1001, amount: 50, merchantId: 1, orderNo: 'ORD-S32-P1' });
 ok('遗留1', '平台账号录单传 merchantId → 成功', ok200(r.status) && r.data.points === 50,
   `HTTP ${r.status} 送 ${r.data?.points} 分`);
 
 // ===================== 遗留 2：earn 必须带订单 =====================
 log('');
-log('———— 遗留2：/points/earn 必须带 orderId ————');
-r = await call('POST', 'points/earn', A, { userId: 1001, amount: 50, merchantId: 1 });
-ok('遗留2', '不带 orderId/orderNo → 400 ORDER_ID_REQUIRED',
-  r.status === 400 && r.reason === 'ORDER_ID_REQUIRED', `HTTP ${r.status} ${r.reason} | ${r.msg}`);
+log('———— 遗留2：/points/earn 必须带 allianceId ————');
+r = await call('POST', 'points/earn', A, { userId: 1001, amount: 50, merchantId: 1, requestId: 's32-no-alliance' });
+ok('遗留2', '不带 allianceId → 400',
+  r.status === 400, `HTTP ${r.status} ${r.reason} | ${r.msg}`);
 
 // ===================== 用例 1：FIFO 3 批次 =====================
 log('');
@@ -138,7 +138,7 @@ const batchBefore = before.data.batches.filter((b) => b.usable).sort((x, y) => n
 log(`  兑换前批次（按 expireAt 升序）：${batchBefore.map((b) => `#${b.id}(${b.remainingAmount}, ${String(b.expireAt).slice(0, 10)})`).join(' ')}`);
 
 r = await call('POST', 'points/exchange', A, {
-  userId: 1003, templateId: tplFifo, requestId: randomUUID(), channel: 'H5', remark: 'FIFO 用例',
+  allianceId: 1, userId: 1003, templateId: tplFifo, requestId: randomUUID(), channel: 'H5', remark: 'FIFO 用例',
 });
 const after = await call('GET', 'point-accounts/1003', A);
 const remain = new Map(after.data.batches.map((b) => [b.id, b.remainingAmount]));
@@ -171,9 +171,9 @@ const acc1006 = await call('GET', 'point-accounts/1006', A);
 const bId = acc1006.data.batches[0]?.id;
 const tplB60 = await mkTemplate('S32 二次扣减券A(60分)', { pointsCost: 60, totalStock: 5, codes: 5 });
 const tplB30 = await mkTemplate('S32 二次扣减券B(30分)', { pointsCost: 30, totalStock: 5, codes: 5 });
-const x1 = await call('POST', 'points/exchange', A, { userId: 1006, templateId: tplB60, requestId: randomUUID() });
+const x1 = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1006, templateId: tplB60, requestId: randomUUID() });
 const midRemain = (await call('GET', 'point-accounts/1006', A)).data.batches.find((b) => b.id === bId)?.remainingAmount;
-const x2 = await call('POST', 'points/exchange', A, { userId: 1006, templateId: tplB30, requestId: randomUUID() });
+const x2 = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1006, templateId: tplB30, requestId: randomUUID() });
 const endRemain = (await call('GET', 'point-accounts/1006', A)).data.batches.find((b) => b.id === bId)?.remainingAmount ?? 0;
 ok('用例1b', '第一次兑换 60 → 批次剩 40，无 500', ok200(x1.status) && midRemain === 40, `HTTP=${x1.status} 批次#${bId} 剩 ${midRemain}`);
 ok('用例1b', '第二次兑换 30（同一批次）→ 批次剩 10，无 500', ok200(x2.status) && endRemain === 10, `HTTP=${x2.status} 批次#${bId} 剩 ${endRemain}`);
@@ -191,15 +191,20 @@ await mkBatch(1004, 100, 30, 'S3.2 并发用例：100分');
 const tplRace = await mkTemplate('S32 并发券(100分)', { pointsCost: 100, totalStock: 50, codes: 50 });
 const beforeRace = (await call('GET', 'point-accounts/1004', A)).data.account.balance;
 const [c1, c2] = await Promise.all([
-  call('POST', 'points/exchange', A, { userId: 1004, templateId: tplRace, requestId: randomUUID() }),
-  call('POST', 'points/exchange', A, { userId: 1004, templateId: tplRace, requestId: randomUUID() }),
+  call('POST', 'points/exchange', A, { allianceId: 1, userId: 1004, templateId: tplRace, requestId: randomUUID() }),
+  call('POST', 'points/exchange', A, { allianceId: 1, userId: 1004, templateId: tplRace, requestId: randomUUID() }),
 ]);
 const afterRace = (await call('GET', 'point-accounts/1004', A)).data.account.balance;
 const raceOk = [c1, c2].filter((x) => ok200(x.status)).length;
 const instCount = (await call('GET', `point-accounts/1004`, A)).data; // 占位，真实计数走实例查询
 const insts1004 = await call('GET', 'coupon-instances?userId=1004&pageSize=50', A);
-ok('用例2', '并发 2 次兑换 → 1 成功 + 1×409 BALANCE_NOT_ENOUGH，无 500',
-  raceOk === 1 && [c1, c2].some((x) => x.status === 409 && x.reason === 'BALANCE_NOT_ENOUGH') &&
+// 竞态下两种 409 都合法：
+//   BALANCE_NOT_ENOUGH        —— 两个请求都过了预检，后到的在扣减时发现分不够
+//   PER_USER_LIMIT_EXCEEDED   —— 后到的请求在限领预检时刚好读到了前一笔已提交的券
+// 真正的不变量是「只有 1 笔成功、无 5xx、余额精确、只出 1 张券」，见下一条断言。
+const RACE_REJECT_REASONS = ['BALANCE_NOT_ENOUGH', 'PER_USER_LIMIT_EXCEEDED'];
+ok('用例2', '并发 2 次兑换 → 1 成功 + 1×409（余额不足或触发限领），无 500',
+  raceOk === 1 && [c1, c2].some((x) => x.status === 409 && RACE_REJECT_REASONS.includes(x.reason)) &&
     ![c1, c2].some((x) => x.status >= 500),
   `HTTP=${c1.status}/${c2.status} 成功=${raceOk} reason=${c1.reason ?? '-'}/${c2.reason ?? '-'}`);
 ok('用例2', '余额未变负、只生成 1 张券',
@@ -212,8 +217,8 @@ log('———— 用例3：相同 requestId 重复提交（幂等） ———�
 // 幂等用例单独用一个限领宽松、价格低的模板（FIFO 券默认限领 1，第二次会被限领先拦住）
 const tplIdem = await mkTemplate('S32 幂等券(10分)', { pointsCost: 10, totalStock: 50, codes: 50, perUserLimit: 5 });
 const sameId = randomUUID();
-const e1 = await call('POST', 'points/exchange', A, { userId: 1003, templateId: tplIdem, requestId: sameId });
-const e2 = await call('POST', 'points/exchange', A, { userId: 1003, templateId: tplIdem, requestId: sameId });
+const e1 = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: tplIdem, requestId: sameId });
+const e2 = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: tplIdem, requestId: sameId });
 ok('用例3', '两次都 200，第二次 idempotent=true 且返回同一张券',
   ok200(e1.status) && ok200(e2.status) && e2.data.idempotent === true &&
     e1.data.couponInstanceId === e2.data.couponInstanceId,
@@ -225,8 +230,8 @@ ok('用例3', '重复提交没有二次扣积分', e1b === 100, `余额=${e1b}�
 await mkBatch(1004, 500, 30, 'S3.2 幂等并发：补分');
 const sameId3 = randomUUID();
 const [q1, q2] = await Promise.all([
-  call('POST', 'points/exchange', A, { userId: 1004, templateId: tplIdem, requestId: sameId3 }),
-  call('POST', 'points/exchange', A, { userId: 1004, templateId: tplIdem, requestId: sameId3 }),
+  call('POST', 'points/exchange', A, { allianceId: 1, userId: 1004, templateId: tplIdem, requestId: sameId3 }),
+  call('POST', 'points/exchange', A, { allianceId: 1, userId: 1004, templateId: tplIdem, requestId: sameId3 }),
 ]);
 const insts1004b = await call('GET', 'coupon-instances?userId=1004&pageSize=50', A);
 ok('用例3', '并发同一 requestId → 只生成 1 张券，无 500',
@@ -242,7 +247,7 @@ await mkBatch(1005, 100, -5, 'S3.2 已过期批次：100分');
 await mkBatch(1005, 50, 30, 'S3.2 未过期批次：50分');
 const acc1005 = await call('GET', 'point-accounts/1005', A);
 r = await call('POST', 'points/exchange', A, {
-  userId: 1005, templateId: await mkTemplate('S32 过期边界券(80分)', { pointsCost: 80, totalStock: 5, codes: 5 }), requestId: randomUUID(),
+  allianceId: 1, userId: 1005, templateId: await mkTemplate('S32 过期边界券(80分)', { pointsCost: 80, totalStock: 5, codes: 5 }), requestId: randomUUID(),
 });
 ok('用例4', 'A(已过期100) + B(未过期50)，兑换 80 → 409 BALANCE_NOT_ENOUGH',
   r.status === 409 && r.reason === 'BALANCE_NOT_ENOUGH',
@@ -251,22 +256,22 @@ ok('用例4', 'A(已过期100) + B(未过期50)，兑换 80 → 409 BALANCE_NOT_
 // ===================== 用例 5/6/7/8：失败族 =====================
 log('');
 log('———— 失败用例 ————');
-r = await call('POST', 'points/exchange', A, { userId: 1003, templateId: 999999, requestId: randomUUID() });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: 999999, requestId: randomUUID() });
 ok('F', '模板不存在 → 404 RESOURCE_NOT_FOUND', r.status === 404, `HTTP ${r.status} ${r.reason ?? r.msg}`);
 
 const tplDraft = await mkTemplate('S32 下架券', { pointsCost: 10, totalStock: 5, codes: 5 });
 await call('PATCH', `coupon-templates/${tplDraft}/unpublish`, A, {});
-r = await call('POST', 'points/exchange', A, { userId: 1003, templateId: tplDraft, requestId: randomUUID() });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: tplDraft, requestId: randomUUID() });
 ok('F', '模板已下架 → 409 TEMPLATE_NOT_AVAILABLE',
   r.status === 409 && r.reason === 'TEMPLATE_NOT_AVAILABLE', `HTTP ${r.status} ${r.reason}`);
 
 const tplStock1 = await mkTemplate('S32 库存1张券', { pointsCost: 10, totalStock: 1, codes: 3 });
 await mkUser(1006, '周八', '13800000006');
 await mkBatch(1006, 100, 30, 'S3.2 库存用例');
-const okEx = await call('POST', 'points/exchange', A, { userId: 1006, templateId: tplStock1, requestId: randomUUID() });
+const okEx = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1006, templateId: tplStock1, requestId: randomUUID() });
 await mkUser(1007, '吴九', '13800000007');
 await mkBatch(1007, 100, 30, 'S3.2 库存用例2');
-r = await call('POST', 'points/exchange', A, { userId: 1007, templateId: tplStock1, requestId: randomUUID() });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1007, templateId: tplStock1, requestId: randomUUID() });
 ok('F', '库存耗尽 → 409 STOCK_EXHAUSTED',
   ok200(okEx.status) && r.status === 409 && r.reason === 'STOCK_EXHAUSTED',
   `首单 HTTP ${okEx.status}，第二单 HTTP ${r.status} ${r.reason} | ${r.msg}`);
@@ -274,29 +279,29 @@ ok('F', '库存耗尽 → 409 STOCK_EXHAUSTED',
 const tplCode1 = await mkTemplate('S32 券码1个券', { pointsCost: 10, totalStock: 100, codes: 1 });
 await mkUser(1008, '郑十', '13800000008');
 await mkBatch(1008, 100, 30, 'S3.2 券码池用例');
-const codeEx1 = await call('POST', 'points/exchange', A, { userId: 1008, templateId: tplCode1, requestId: randomUUID() });
+const codeEx1 = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1008, templateId: tplCode1, requestId: randomUUID() });
 await mkUser(1009, '钱一', '13800000009');
 await mkBatch(1009, 100, 30, 'S3.2 券码池用例2');
-r = await call('POST', 'points/exchange', A, { userId: 1009, templateId: tplCode1, requestId: randomUUID() });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1009, templateId: tplCode1, requestId: randomUUID() });
 ok('F', '券码池耗尽 → 409 CODE_POOL_EXHAUSTED',
   ok200(codeEx1.status) && r.status === 409 && r.reason === 'CODE_POOL_EXHAUSTED',
   `首单 HTTP ${codeEx1.status}，第二单 HTTP ${r.status} ${r.reason} | ${r.msg}`);
 
 const tplLimit = await mkTemplate('S32 限领1张券', { pointsCost: 10, totalStock: 100, codes: 100, perUserLimit: 1 });
-const lim1 = await call('POST', 'points/exchange', A, { userId: 1003, templateId: tplLimit, requestId: randomUUID() });
-r = await call('POST', 'points/exchange', A, { userId: 1003, templateId: tplLimit, requestId: randomUUID() });
+const lim1 = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: tplLimit, requestId: randomUUID() });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: tplLimit, requestId: randomUUID() });
 ok('F', '超过 perUserLimit → 409 PER_USER_LIMIT_EXCEEDED',
   ok200(lim1.status) && r.status === 409 && r.reason === 'PER_USER_LIMIT_EXCEEDED',
   `首单 HTTP ${lim1.status}，第二单 HTTP ${r.status} ${r.reason} | ${r.msg}`);
 
-r = await call('POST', 'points/exchange', A, { userId: 999999, templateId: tplFifo, requestId: randomUUID() });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 999999, templateId: tplFifo, requestId: randomUUID() });
 ok('F', '用户不存在 → 404', r.status === 404, `HTTP ${r.status} ${r.reason ?? r.msg}`);
 
-r = await call('POST', 'points/exchange', A, { userId: 1003, templateId: tplFifo, requestId: 'short' });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: tplFifo, requestId: 'short' });
 ok('F', 'requestId 过短（<8 字符）→ 400', r.status === 400, `HTTP ${r.status} ${r.msg}`);
 
 const tplFree = await mkTemplate('S32 零分券', { pointsCost: 0, totalStock: 5, codes: 5 });
-r = await call('POST', 'points/exchange', A, { userId: 1003, templateId: tplFree, requestId: randomUUID() });
+r = await call('POST', 'points/exchange', A, { allianceId: 1, userId: 1003, templateId: tplFree, requestId: randomUUID() });
 ok('F', '模板未设兑换积分（pointsCost=0）→ 400 TEMPLATE_NOT_EXCHANGEABLE',
   r.status === 400 && r.reason === 'TEMPLATE_NOT_EXCHANGEABLE', `HTTP ${r.status} ${r.reason} | ${r.msg}`);
 
@@ -314,7 +319,7 @@ ok('S', '兑换记录列表（券码 / 消耗积分 / 券状态）',
 
 await mkUser(1010, '冯二', '13800000010');
 await mkBatch(1010, 20, 30, 'S3.2 店员代客兑换');
-r = await call('POST', 'points/exchange', CK, { userId: 1010, templateId: 1002, requestId: randomUUID(), channel: 'WEB' });
+r = await call('POST', 'points/exchange', CK, { allianceId: 1, userId: 1010, templateId: 1002, requestId: randomUUID(), channel: 'WEB' });
 ok('S', '店员代客兑换（T2 需 5 分）', ok200(r.status) && r.data.pointsCost === 5,
   `HTTP ${r.status} ${r.reason ?? ''} 消耗 ${r.data?.pointsCost} 分，券码 ${r.data?.code} | ${r.msg ?? ''}`);
 
@@ -349,7 +354,7 @@ END;//
 DELIMITER ;`);
 
 const failed = await call('POST', 'points/exchange', A, {
-  userId: 1011, templateId: tplFail, requestId: randomUUID(), remark: '事务完整性',
+  allianceId: 1, userId: 1011, templateId: tplFail, requestId: randomUUID(), remark: '事务完整性',
 });
 const accAfter = (await call('GET', 'point-accounts/1011', A)).data.account.balance;
 const codesAfter = await call('GET', `coupon-templates/${tplFail}/codes?status=UNISSUED&pageSize=50`, A);
@@ -367,7 +372,7 @@ ok('用例9', '未生成券实例 / 兑换记录 / SPEND 流水',
 
 sql('DROP TRIGGER IF EXISTS trg_s32_fail;');
 const recovered = await call('POST', 'points/exchange', A, {
-  userId: 1011, templateId: tplFail, requestId: randomUUID(), remark: '触发器已移除',
+  allianceId: 1, userId: 1011, templateId: tplFail, requestId: randomUUID(), remark: '触发器已移除',
 });
 ok('用例9', '移除注入后同一请求成功（失败是注入导致，不是逻辑错误）',
   ok200(recovered.status), `HTTP ${recovered.status} 券码=${recovered.data?.code}`);

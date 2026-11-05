@@ -18,10 +18,17 @@
  */
 import { execSync } from 'node:child_process';
 
-/** 重置到 seed 基线（seed 内部按外键顺序 deleteMany 全部业务表，等价于一次干净重建） */
+/**
+ * 重置到 seed 基线（seed 内部按外键顺序 deleteMany 全部业务表，等价于一次干净重建）
+ *
+ * 默认走 docker 容器内执行；没有 docker（如便携版 MySQL 直连本机）时用环境变量覆盖：
+ *   SEED_CMD="npm run prisma:seed" npm run regression
+ */
+const SEED_CMD = process.env.SEED_CMD || 'docker compose exec -T server npm run prisma:seed';
+
 function seedBaseline(label) {
   console.log(`===== [regression] ${label} =====`);
-  execSync('docker compose exec -T server npm run prisma:seed', { stdio: 'ignore' });
+  execSync(SEED_CMD, { stdio: 'ignore' });
 }
 
 const SCRIPTS = [

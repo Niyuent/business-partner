@@ -62,9 +62,9 @@ function resetUser(userId) {
 function seedEarn(userId, accountId, batches, balance, totalEarned) {
   const totalSpent = totalEarned - balance;
   sql(`INSERT INTO users (id, phone, nickname, status, registeredAt, createdAt, updatedAt) VALUES (${userId},'13${userId}','S34-${userId}','ACTIVE',UTC_TIMESTAMP(),UTC_TIMESTAMP(),UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE nickname='S34-${userId}';
-       INSERT INTO point_accounts (id, userId, balance, totalEarned, totalSpent, totalExpired, version, updatedAt) VALUES (${accountId},${userId},${balance},${totalEarned},${totalSpent},0,0,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE balance=${balance},totalEarned=${totalEarned},totalSpent=${totalSpent},totalExpired=0,version=0;`);
-  const rows = batches.map((b) => `(${b.txnId},${userId},${accountId},'EARN',${b.points},${b.remaining},${balance},${b.expireSql},1,NULL,NULL,'s34-e${b.txnId}',UTC_TIMESTAMP())`).join(',');
-  sql(`INSERT INTO point_transactions (id, userId, accountId, type, amount, remainingAmount, balanceAfter, expireAt, merchantId, storeId, operatorId, remark, createdAt) VALUES ${rows};`);
+       INSERT INTO point_accounts (id, userId, allianceId, balance, totalEarned, totalSpent, totalExpired, version, updatedAt) VALUES (${accountId},${userId},1,${balance},${totalEarned},${totalSpent},0,0,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE balance=${balance},totalEarned=${totalEarned},totalSpent=${totalSpent},totalExpired=0,version=0;`);
+  const rows = batches.map((b) => `(${b.txnId},${userId},${accountId},1,'EARN',${b.points},${b.remaining},${balance},${b.expireSql},1,'MAIN',NULL,NULL,'s34-e${b.txnId}',UTC_TIMESTAMP())`).join(',');
+  sql(`INSERT INTO point_transactions (id, userId, accountId, allianceId, type, amount, remainingAmount, balanceAfter, expireAt, merchantId, sourceRole, storeId, operatorId, remark, createdAt) VALUES ${rows};`);
 }
 
 /** 建券实例 + SPEND 流水 + 订单（ABNORMAL）+ 核销记录 */
@@ -73,8 +73,8 @@ function seedOrderWithCoupon(orderNo, userId, accountId, merchantId, couponId, t
   sql(`INSERT INTO coupon_instances (id, userId, templateId, code, issuerMerchantId, source, pointsCost, status, obtainedAt, expireAt, usedAt, createdAt, updatedAt)
        VALUES (${couponId}, ${userId}, ${templateId}, 'S34CODE${couponId}', ${merchantId}, 'EXCHANGE', ${pointsCost}, 'USED', UTC_TIMESTAMP(), ${FUTURE}, UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP());`);
   // SPEND 流水（每条带 originBatchId 指回 EARN 批次 —— S4 收口：SPEND 的批次关联改用 originBatchId）
-  const spendRows = spends.map((s) => `(${userId},${accountId},'SPEND',${-s.amount},0,0,${couponId},${s.sourceTxnId},${merchantId},NULL,NULL,'s34-spend',UTC_TIMESTAMP())`).join(',');
-  sql(`INSERT INTO point_transactions (userId, accountId, type, amount, remainingAmount, balanceAfter, relatedCouponInstanceId, originBatchId, merchantId, storeId, operatorId, remark, createdAt) VALUES ${spendRows};`);
+  const spendRows = spends.map((s) => `(${userId},${accountId},1,'SPEND',${-s.amount},0,0,${couponId},${s.sourceTxnId},${merchantId},NULL,NULL,'s34-spend',UTC_TIMESTAMP())`).join(',');
+  sql(`INSERT INTO point_transactions (userId, accountId, allianceId, type, amount, remainingAmount, balanceAfter, relatedCouponInstanceId, originBatchId, merchantId, storeId, operatorId, remark, createdAt) VALUES ${spendRows};`);
   // 订单（异常）
   sql(`INSERT INTO orders (orderNo, userId, merchantId, storeId, orderType, totalAmount, discountAmount, payAmount, couponInstanceId, pointsEarned, status, abnormalType, abnormalRemark, source, consumeTime, createdAt, updatedAt)
        VALUES ('${orderNo}', ${userId}, ${merchantId}, NULL, 'CONSUME', 100, 0, 100, ${couponId}, 0, '${orderStatus}', 'STORE_DISPUTE', '门店争议异常', 'IMPORT', UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP());`);
@@ -162,7 +162,11 @@ function refundSources(userId) { return scalar(`SELECT GROUP_CONCAT(originBatchI
   ]);
   const statuses = [ra.status, rb.status].sort().join(',');
   const one409 = (ra.status === 409) !== (rb.status === 409);
-  ok('用例4', '并发处理只有 1 个成功，另 1 个 409 ORDER_ALREADY_HANDLED', one409 && (ra.reason === 'ORDER_ALREADY_HANDLED' || rb.reason === 'ORDER_ALREADY_HANDLED'), `a=${ra.status}/${ra.reason} b=${rb.status}/${rb.reason}`);
+  // 抢输的那一笔两种 409 都合法：
+  //   ORDER_ALREADY_HANDLED —— 读到时仍是 ABNORMAL，但写状态时被条件更新挡住
+  //   ORDER_NOT_ABNORMAL    —— 读到时前一笔已提交，状态已不是 ABNORMAL
+  const HANDLED_REASONS = ['ORDER_ALREADY_HANDLED', 'ORDER_NOT_ABNORMAL'];
+  ok('用例4', '并发处理只有 1 个成功，另 1 个 409（已处理/不再是异常）', one409 && HANDLED_REASONS.includes(ra.reason ?? rb.reason), `a=${ra.status}/${ra.reason} b=${rb.status}/${rb.reason}`);
 }
 
 // ---------------------------------------------------------------- 用例 5：权限隔离（附属只能标记，处理归主体）
