@@ -566,6 +566,9 @@ model CouponTemplate {
   faceValue         Decimal              @db.Decimal(12, 2)
   thresholdAmount   Decimal              @default(0) @db.Decimal(12, 2)
   pointsCost        Int                  @default(0)
+  /// 是否参与积分兑换（商家自选开关）：关掉即从兑换商城下架，但已发出的券不受影响。
+  /// 默认 true 兼容存量——历史上 pointsCost>0 即视为可兑，这里保持同样效果。
+  exchangeEnabled   Boolean              @default(true)
   purchasePrice     Decimal              @default(0) @db.Decimal(12, 2)
   totalStock        Int                  @default(0)
   issuedCount       Int                  @default(0)

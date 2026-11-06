@@ -3,9 +3,11 @@ import { computed, ref, watch } from 'vue';
 import { useSessionStore } from '@/stores/session';
 import {
   exchangeCoupon,
+  fetchExchangeOptions,
   fetchMe,
   fetchPointAccount,
   type AlliancePointAccount,
+  type ExchangeOptions,
 } from '@/services/member';
 import { useMallStore, type MallRow } from '@/stores/mall';
 import { useWalletStore } from '@/stores/wallet';
@@ -21,7 +23,15 @@ const session = useSessionStore();
 const mall = useMallStore();
 const desk = useDeskStore();
 
-const list = ref<MallRow[]>([]);
+/** 列表行 = 商城行 + 这张券「用什么分能兑 / 我够不够」 */
+type PanelRow = MallRow & {
+  affordable: boolean;
+  payWith?: 'MAIN' | 'BOTH';
+  payWithText?: string;
+  limitReached?: boolean;
+};
+
+const list = ref<PanelRow[]>([]);
 const total = ref(0);
 const page = ref(1);
 const loading = ref(false);
@@ -33,6 +43,8 @@ const accounts = ref<AlliancePointAccount[]>([]);
 const allianceId = ref(0);
 const exchanging = ref(false);
 const burst = ref(false);
+/** 可兑清单：哪几家店发的分能兑哪张券（后端权威口径） */
+const options = ref<ExchangeOptions | null>(null);
 let afterBurst: (() => void) | null = null;
 
 const showSkeleton = computed(() => loading.value && !list.value.length && !mall.ready);
@@ -47,10 +59,35 @@ const currentBalance = computed(
     balance.value,
 );
 /** 当前积分真正换得起的件数，比写「共 N 件」有用：一眼知道能换几个。 */
-const affordable = computed(() => list.value.filter((item) => currentBalance.value >= item.cost).length);
+const affordableCount = computed(() =>
+  options.value
+    ? options.value.affordableCount
+    : list.value.filter((item) => currentBalance.value >= item.cost).length,
+);
+
+/** 兑换按钮文案：说清是「分不够」还是「这类分不够」还是「已兑过」 */
+function btnText(item: PanelRow) {
+  if (item.affordable) return '一键兑换';
+  if (item.limitReached) return '已达限领';
+  if (item.payWith === 'MAIN' && options.value && options.value.pool.mainPoints < item.cost) {
+    return '需主体积分';
+  }
+  return '积分不足';
+}
 
 function hydrate() {
-  list.value = mall.rows.slice();
+  const optMap = new Map((options.value?.items ?? []).map((i) => [i.templateId, i]));
+  list.value = mall.rows.map((row) => {
+    const opt = optMap.get(row.id);
+    return {
+      ...row,
+      // 有权威清单就按它判；没拉到（接口降级）才退回旧的「余额够就亮」
+      affordable: opt ? opt.affordable : currentBalance.value >= row.cost,
+      payWith: opt?.payWith,
+      payWithText: opt?.payWithText,
+      limitReached: opt?.limitReached,
+    };
+  });
   total.value = mall.total;
   page.value = mall.page;
   if (mall.allianceId) allianceId.value = mall.allianceId;
@@ -89,7 +126,12 @@ async function load(reset: boolean, force = false) {
         balance.value = account.summary?.totalBalance ?? account.summary?.available ?? account.account.balance;
         allianceId.value = pickDefaultAlliance(account);
       }
-      await mall.warm(force, allianceId.value || 1);
+      // 可兑清单与商品列表并行拉：清单失败不影响页面，只是退回「余额够就亮」
+      const [opts] = await Promise.all([
+        fetchExchangeOptions({ allianceId: allianceId.value || 1 }).catch(() => null),
+        mall.warm(force, allianceId.value || 1),
+      ]);
+      options.value = opts;
       if (!props.active) return;
       hydrate();
     } else {
@@ -113,7 +155,11 @@ async function switchAlliance(id: number) {
   loading.value = true;
   errorText.value = '';
   try {
-    await mall.warm(true, id);
+    const [opts] = await Promise.all([
+      fetchExchangeOptions({ allianceId: id }).catch(() => null),
+      mall.warm(true, id),
+    ]);
+    options.value = opts;
     if (!props.active) return;
     hydrate();
   } catch (error) {
@@ -132,13 +178,18 @@ function goPoints() {
   uni.navigateTo({ url: '/pages/member/points/index' });
 }
 
-function ask(item: MallRow) {
+function ask(item: PanelRow) {
   if (exchanging.value) return;
-  if (currentBalance.value < item.cost) {
-    uni.showToast({ title: '积分不够哦', icon: 'none' });
+  if (!item.affordable) {
+    const title = item.limitReached
+      ? '这张券你已经兑过了'
+      : btnText(item) === '需主体积分'
+        ? '这张券要用主体商家发的积分'
+        : '积分不够哦';
+    uni.showToast({ title, icon: 'none' });
     return;
   }
-  const tip = item.requiresMainPoints ? '\n（需主体积分兑换）' : '';
+  const tip = item.payWith === 'MAIN' ? '\n（仅可用主体积分）' : '';
   uni.showModal({
     title: '确认兑换',
     content: `确认消耗 ${item.cost} 积分兑换此券吗？${tip}`,
@@ -224,7 +275,10 @@ watch(
           <text class="pm-bignum__u">可用积分</text>
         </view>
         <text class="pm-hero__cap hero-cap">
-          {{ currentAccount?.allianceName || '全部联盟' }} · 现在能换 {{ affordable }} 件
+          {{ currentAccount?.allianceName || '全部联盟' }} · 现在能换 {{ affordableCount }} 件
+        </text>
+        <text v-if="options" class="pm-hero__cap hero-cap">
+          主体积分 {{ options.pool.mainPoints }} · 附属积分 {{ options.pool.subPoints }}
         </text>
       </view>
     </view>
@@ -256,7 +310,7 @@ watch(
             v-for="(item, index) in list"
             :key="item.id"
             class="good tap-card list-rise"
-            :class="{ dis: currentBalance < item.cost }"
+            :class="{ dis: !item.affordable }"
             :style="{ animationDelay: Math.min(index, 8) * 50 + 'ms' }"
             hover-class="press"
             @tap="ask(item)"
@@ -275,8 +329,8 @@ watch(
                 <text class="b">{{ item.cost }}</text>
                 <text class="muted">积分</text>
               </view>
-              <view class="btn">{{ currentBalance < item.cost ? '积分不足' : '一键兑换' }}</view>
-              <text v-if="item.requiresMainPoints" class="hint">需主体积分兑换</text>
+              <view class="btn">{{ btnText(item) }}</view>
+              <text v-if="item.payWithText" class="hint">{{ item.payWithText }}</text>
               <text v-if="item.perUserLimit > 0" class="hint">每人限兑 {{ item.perUserLimit }} 张</text>
             </view>
           </view>

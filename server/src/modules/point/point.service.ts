@@ -24,6 +24,7 @@ import {
   AdjustPointsDto,
   EarnPointsDto,
   ExchangePointsDto,
+  QueryExchangeOptionsDto,
   QueryExchangeRecordsDto,
   QueryPointAccountsDto,
   QueryPointTransactionsDto,
@@ -246,14 +247,19 @@ export class PointService {
     const memberships = merchantIds.length
       ? await this.prisma.merchantAlliance.findMany({
           where: { merchantId: { in: merchantIds } },
-          select: { merchantId: true, allianceId: true },
+          select: { merchantId: true, allianceId: true, role: true },
         })
       : [];
     const merchantAllianceMap = new Map<number, Set<number>>();
+    const merchantRoleMap = new Map<number, Map<number, AllianceRole>>();
     for (const m of memberships) {
       const set = merchantAllianceMap.get(m.merchantId) ?? new Set<number>();
       set.add(m.allianceId);
       merchantAllianceMap.set(m.merchantId, set);
+
+      const roleMap = merchantRoleMap.get(m.merchantId) ?? new Map<number, AllianceRole>();
+      roleMap.set(m.allianceId, m.role);
+      merchantRoleMap.set(m.merchantId, roleMap);
     }
     /** 某个联盟口径下真正可兑的积分（本联盟批次 + 桥店批次） */
     const spendableOf = (allianceIdValue: number) =>
@@ -276,6 +282,79 @@ export class PointService {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: { allianceId: true },
     });
+
+    /**
+     * 「在哪家消费就在哪家获得积分」——按发分商家把可用积分拆开。
+     *
+     * 角色按**商家在上下文联盟里的角色**判定（不是流水上冻结的 sourceRole），
+     * 这样一家店同时挂 A/B 两个联盟、角色不同的时候，「这笔分算是主体分还是附属分」
+     * 会跟着看的是哪个联盟走，不会串。
+     */
+    const contextAllianceId = lastEarn?.allianceId ?? account.allianceId;
+    const roleAt = (
+      merchantIdValue: number | null,
+      allianceIdValue: number,
+      fallback: AllianceRole | null | undefined,
+    ): AllianceRole | null =>
+      (merchantIdValue != null
+        ? merchantRoleMap.get(merchantIdValue)?.get(allianceIdValue)
+        : undefined) ??
+      fallback ??
+      null;
+
+    const byMerchantMap = new Map<
+      number,
+      {
+        available: number;
+        expired: number;
+        expiringSoon: number;
+        alliances: Set<number>;
+        fallbackRole: AllianceRole | null;
+      }
+    >();
+    for (const b of batches) {
+      if (b.merchantId == null) continue;
+      const agg = byMerchantMap.get(b.merchantId) ?? {
+        available: 0,
+        expired: 0,
+        expiringSoon: 0,
+        alliances: new Set<number>(),
+        fallbackRole: b.sourceRole ?? null,
+      };
+      const usable = !b.expireAt || b.expireAt > now;
+      if (usable) {
+        agg.available += b.remainingAmount;
+        if (b.expireAt && b.expireAt <= soon) agg.expiringSoon += b.remainingAmount;
+      } else {
+        agg.expired += b.remainingAmount;
+      }
+      agg.alliances.add(b.allianceId);
+      byMerchantMap.set(b.merchantId, agg);
+    }
+    const byMerchant = [...byMerchantMap.entries()]
+      .map(([merchantIdValue, agg]) => {
+        const role = roleAt(merchantIdValue, contextAllianceId, agg.fallbackRole);
+        const isSub = role === AllianceRole.SUB;
+        // 桥店：发分商家同时属于多个联盟时，这批分在那几个联盟都能花
+        const reachable = new Set<number>([
+          ...agg.alliances,
+          ...(merchantAllianceMap.get(merchantIdValue) ?? []),
+        ]);
+        return {
+          merchantId: merchantIdValue,
+          merchantName: merchantMap.get(merchantIdValue) ?? `商家#${merchantIdValue}`,
+          role,
+          pointKind: isSub ? 'EXCLUSIVE' : 'UNIVERSAL',
+          kindName: isSub ? '附属积分' : '主体积分',
+          /** 主体分：主体商品 + 全部附属商品；附属分：只有主体商品 */
+          exchangeScope: isSub ? '仅可兑主体商家商品' : '可兑主体商品与全部附属商品',
+          available: agg.available,
+          expired: agg.expired,
+          expiringSoon: agg.expiringSoon,
+          allianceIds: [...reachable],
+        };
+      })
+      .sort((a, b) => b.available - a.available || a.merchantId - b.merchantId);
 
     return {
       account: {
@@ -330,6 +409,11 @@ export class PointService {
           sub_points: sub,
         };
       }),
+      /**
+       * 按发分商家分组的可用积分（C 端「我的积分」页按店展示）。
+       * 与 accounts（按联盟）互为两个视角，前端按需取用。
+       */
+      byMerchant,
       /** 最近一次获得积分的联盟，供商城 Tab 默认选中 */
       lastEarnAllianceId: lastEarn?.allianceId ?? account.allianceId,
       summary: {
@@ -1045,6 +1129,13 @@ export class PointService {
         `券模板「${template.name}」未设置兑换所需积分（pointsCost=${pointsCost}），不支持积分兑换`,
       );
     }
+    // 商家主动关掉兑换：等同下架兑换商城，但已发出的券不受影响
+    if (template.exchangeEnabled === false) {
+      throw BizException.conflict(
+        ReasonCode.TEMPLATE_NOT_EXCHANGEABLE,
+        `券模板「${template.name}」已被商家关闭积分兑换`,
+      );
+    }
     if (template.totalStock - template.issuedCount < 1) {
       throw BizException.conflict(
         ReasonCode.STOCK_EXHAUSTED,
@@ -1367,6 +1458,200 @@ export class PointService {
     );
   }
 
+  /**
+   * 可兑商品清单（C 端兑换商城）
+   *
+   * 口径就是「谁发的分能兑什么」：
+   * - 主体商家发的分（发分商家在本联盟 role=MAIN）→ 可兑主体券 + 全部附属券
+   * - 附属商家发的分（role=SUB）→ 只能兑主体券
+   *
+   * 发分商家在本联盟的角色按 merchant_alliances **动态判定**，不看流水上冻结的 sourceRole：
+   * 一家店同时挂 A/B 两个联盟、角色还不一样时，同一笔分在两个联盟里的身份各算各的，不会串。
+   *
+   * 每张券带 `eligibleMerchants`（哪几家店发的分能兑它），前端直接展示
+   * 「用城南店、城西店的主体积分可兑」——这就是「不同商家积分对应不同商品」的落点。
+   */
+  async exchangeOptions(query: QueryExchangeOptionsDto, user: JwtPayload) {
+    await this.assertUserVisible(query.userId, user);
+    const now = new Date();
+
+    const allianceId =
+      query.allianceId ??
+      (
+        await this.prisma.pointTransaction.findFirst({
+          where: { userId: query.userId, type: PointTxnType.EARN },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { allianceId: true },
+        })
+      )?.allianceId ??
+      DEFAULT_ALLIANCE_ID;
+
+    const alliance = await this.prisma.alliance.findUnique({
+      where: { id: allianceId },
+      select: { id: true, name: true, mainMerchantId: true },
+    });
+    if (!alliance) {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, `联盟 #${allianceId} 不存在`);
+    }
+
+    // 一次查出「可动用的批次 + 发分商家在本联盟的角色」，避免逐条子查询
+    const rows = await this.prisma.$queryRaw<
+      Array<{ merchantId: number | null; remaining: bigint | number; role: AllianceRole | null }>
+    >(Prisma.sql`
+      SELECT pt.merchantId AS merchantId, pt.remainingAmount AS remaining,
+             COALESCE(
+               (SELECT ma.role FROM merchant_alliances ma
+                WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
+                LIMIT 1),
+               pt.sourceRole
+             ) AS role
+      FROM point_transactions pt
+      WHERE pt.userId = ${query.userId}
+        AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
+        AND pt.remainingAmount > 0
+        AND (pt.expireAt IS NULL OR pt.expireAt > ${now})
+        AND (
+          pt.allianceId = ${allianceId}
+          OR EXISTS (
+            SELECT 1 FROM merchant_alliances ma
+            WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
+          )
+        )`);
+
+    const perMerchant = new Map<number, { remaining: number; role: AllianceRole }>();
+    let mainPoints = 0;
+    let subPoints = 0;
+    for (const r of rows) {
+      const v = Number(r.remaining);
+      const role = r.role === AllianceRole.SUB ? AllianceRole.SUB : AllianceRole.MAIN;
+      if (role === AllianceRole.MAIN) mainPoints += v;
+      else subPoints += v;
+      // raw 查询返回的是 BigInt，转成 number 才能当 Map 键和给 Prisma 当入参
+      if (r.merchantId == null) continue;
+      const merchantIdValue = Number(r.merchantId);
+      const agg = perMerchant.get(merchantIdValue) ?? { remaining: 0, role };
+      agg.remaining += v;
+      perMerchant.set(merchantIdValue, agg);
+    }
+
+    // 商家上下文：附属身份在本联盟只能看到主体商家的券（附属积分只能兑主体商品）
+    let viewAsSub = false;
+    if (query.merchantId) {
+      const membership = await this.prisma.merchantAlliance.findFirst({
+        where: { merchantId: query.merchantId, allianceId },
+        select: { role: true },
+      });
+      viewAsSub = membership?.role === AllianceRole.SUB;
+    }
+
+    const templates = await this.prisma.couponTemplate.findMany({
+      where: {
+        allianceId,
+        status: CouponTemplateStatus.PUBLISHED,
+        exchangeEnabled: true,
+        pointsCost: { gt: 0 },
+        ...(viewAsSub ? { ownerType: CouponOwnerType.MAIN_COUPON } : {}),
+      },
+      orderBy: [{ pointsCost: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        name: true,
+        subtitle: true,
+        ownerType: true,
+        ownerMerchantId: true,
+        faceValue: true,
+        thresholdAmount: true,
+        pointsCost: true,
+        totalStock: true,
+        issuedCount: true,
+        perUserLimit: true,
+        validDays: true,
+      },
+    });
+
+    const ownerIds = [...new Set(templates.map((t) => t.ownerMerchantId))];
+    const perMerchantIds = [...perMerchant.keys()];
+    const [owners, ownedRows, perMerchantNames] = await Promise.all([
+      ownerIds.length
+        ? this.prisma.merchant.findMany({
+            where: { id: { in: ownerIds } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as Array<{ id: number; name: string }>),
+      templates.length
+        ? this.prisma.couponInstance.groupBy({
+            by: ['templateId'],
+            where: { userId: query.userId, templateId: { in: templates.map((t) => t.id) } },
+            _count: { _all: true },
+          })
+        : Promise.resolve([] as Array<{ templateId: number; _count: { _all: number } }>),
+      perMerchantIds.length
+        ? this.prisma.merchant.findMany({
+            where: { id: { in: perMerchantIds } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as Array<{ id: number; name: string }>),
+    ]);
+    const ownerMap = new Map(owners.map((m) => [m.id, m.name]));
+    const ownedMap = new Map(ownedRows.map((r) => [r.templateId, r._count._all]));
+    const merchantNameMap = new Map(perMerchantNames.map((m) => [m.id, m.name]));
+
+    const items = templates.map((t) => {
+      // 附属券只能用主体分；主体券两种分都能用
+      const isSubCoupon = t.ownerType === CouponOwnerType.SUB_COUPON;
+      const usablePoints = isSubCoupon ? mainPoints : mainPoints + subPoints;
+      const owned = ownedMap.get(t.id) ?? 0;
+      const remainingStock = Math.max(t.totalStock - t.issuedCount, 0);
+      const limitReached = t.perUserLimit > 0 && owned >= t.perUserLimit;
+
+      /** 哪几家店发的分能兑这张券（附属券只认主体分） */
+      const eligibleMerchants = [...perMerchant.entries()]
+        .filter(([, m]) => m.remaining > 0)
+        .filter(([, m]) => (isSubCoupon ? m.role !== AllianceRole.SUB : true))
+        .map(([id, m]) => ({
+          merchantId: id,
+          merchantName: merchantNameMap.get(id) ?? `商家#${id}`,
+          role: m.role === AllianceRole.SUB ? ('SUB' as const) : ('MAIN' as const),
+          points: m.remaining,
+        }))
+        .sort((a, b) => b.points - a.points);
+
+      return {
+        templateId: t.id,
+        name: t.name,
+        subtitle: t.subtitle,
+        ownerType: t.ownerType,
+        ownerMerchantId: t.ownerMerchantId,
+        ownerMerchantName: ownerMap.get(t.ownerMerchantId) ?? null,
+        faceValue: Number(t.faceValue),
+        thresholdAmount: Number(t.thresholdAmount),
+        pointsCost: t.pointsCost,
+        validDays: t.validDays,
+        remainingStock,
+        perUserLimit: t.perUserLimit,
+        owned,
+        /** MAIN=只认主体分；BOTH=两种分都行 */
+        payWith: isSubCoupon ? ('MAIN' as const) : ('BOTH' as const),
+        payWithText: isSubCoupon ? '仅可用主体积分兑换' : '主体或附属积分均可兑换',
+        usablePoints,
+        affordable: usablePoints >= t.pointsCost && remainingStock > 0 && !limitReached,
+        limitReached,
+        eligibleMerchants,
+      };
+    });
+
+    return {
+      userId: query.userId,
+      allianceId: alliance.id,
+      allianceName: alliance.name,
+      /** 主体积分可兑全部；附属积分只能兑主体券 */
+      pool: { mainPoints, subPoints, total: mainPoints + subPoints },
+      viewAsSub,
+      items,
+      affordableCount: items.filter((i) => i.affordable).length,
+    };
+  }
+
   /** 兑换记录（用户视角为 /points/exchange-records?userId=自己） */
   async listExchangeRecords(query: QueryExchangeRecordsDto, user: JwtPayload) {
     if (query.userId) {
@@ -1645,7 +1930,13 @@ export class PointService {
       Array<{ remaining: bigint | number; sourceRole: AllianceRole | null }>
     >(
       Prisma.sql`
-        SELECT pt.remainingAmount AS remaining, pt.sourceRole AS sourceRole
+        SELECT pt.remainingAmount AS remaining,
+               COALESCE(
+                 (SELECT ma.role FROM merchant_alliances ma
+                  WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
+                  LIMIT 1),
+                 pt.sourceRole
+               ) AS sourceRole
         FROM point_transactions pt
         WHERE pt.userId = ${userId}
           AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
@@ -1695,7 +1986,13 @@ export class PointService {
       }>
     >(
       Prisma.sql`
-        SELECT pt.id, pt.remainingAmount, pt.expireAt, pt.sourceRole, pt.accountId, pt.allianceId
+        SELECT pt.id, pt.remainingAmount, pt.expireAt, pt.accountId, pt.allianceId,
+               COALESCE(
+                 (SELECT ma.role FROM merchant_alliances ma
+                  WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
+                  LIMIT 1),
+                 pt.sourceRole
+               ) AS sourceRole
         FROM point_transactions pt
         WHERE pt.userId = ${userId}
           AND pt.type IN ('EARN', 'ADJUST', 'REFUND')

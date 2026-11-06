@@ -54,6 +54,19 @@ export class H5Service {
     return this.points.listTransactions({ ...query, userId: p.userId, merchantId: undefined, storeId: undefined }, this.scope(p));
   }
 
+  /**
+   * 可兑商品清单（C 端兑换商城首屏）
+   *
+   * 只查自己的分；`merchantId` 是「当前在哪家店逛」的上下文，
+   * 传了附属商家时只会看到主体商家的券（附属积分只能兑主体商品）。
+   */
+  async exchangeOptions(p: UserJwtPayload, allianceId?: number, merchantId?: number) {
+    return this.points.exchangeOptions(
+      { userId: p.userId, allianceId, merchantId },
+      this.scope(p),
+    );
+  }
+
   /** 我的兑换记录 */
   async exchangeRecords(p: UserJwtPayload, query: QueryExchangeRecordsDto) {
     return this.points.listExchangeRecords({ ...query, userId: p.userId }, this.scope(p));

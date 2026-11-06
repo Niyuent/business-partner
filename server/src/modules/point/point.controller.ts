@@ -7,6 +7,7 @@ import {
   AdjustPointsDto,
   EarnPointsDto,
   ExchangePointsDto,
+  QueryExchangeOptionsDto,
   QueryExchangeRecordsDto,
   UpdatePointRuleDto,
 } from './dto/point.dto';
@@ -24,10 +25,11 @@ export class PointController {
   @Post('earn')
   @Permissions('point:earn')
   @ApiOperation({
-    summary: '消费录单送积分（内部接口，S3.4 订单模块复用）',
+    summary: '消费录单送积分（多联盟：必须带 allianceId）',
     description:
-      '流程：归属解析（商家/门店由 JWT 推导）→ 规则（商家级优先，其次平台级）→ 折算积分 → 事务内写 EARN 批次 + 账户乐观锁更新（冲突重试 3 次，超过 409 `CONCURRENT_UPDATE`）→ 审计。' +
-      '传 `orderId`/`orderNo` 启用**一单只送一次**幂等（唯一索引 `(relatedOrderId, type)` 兜底，重复 → 409 `ORDER_POINTS_ALREADY_EARNED`）。',
+      '必填 `allianceId`：积分写入该联盟的 (userId, allianceId) 账户池；商家必须属于该联盟。' +
+      '规则：联盟下商家专属 → 联盟默认（merchantId=0）→ 1 元=1 分兜底。' +
+      '`requestId` 与 allianceId 组合幂等。流水记录 merchantId（发分商家）与 sourceRole（MAIN/SUB）。',
   })
   earn(
     @Body() dto: EarnPointsDto,
@@ -54,6 +56,19 @@ export class PointController {
     @Headers('user-agent') ua: string,
   ) {
     return this.points.exchange(dto, user, ip, ua);
+  }
+
+  @Get('exchange-options')
+  @Permissions('point:exchange')
+  @ApiOperation({
+    summary: '可兑商品清单（按顾客当前可用分过滤，标注哪几家店的分能兑）',
+    description:
+      '规则：主体商家发的分可兑「主体商品 + 全部附属商品」；附属商家发的分「只能兑主体商品」。' +
+      '发分商家的角色按本联盟的加盟关系动态判定。每件商品附带 `eligibleMerchants`（哪几家店发的分能兑它）、' +
+      '`payWith`（MAIN=仅主体分 / BOTH=两种都行）与 `affordable`（当前积分是否够）。',
+  })
+  exchangeOptions(@Query() query: QueryExchangeOptionsDto, @CurrentUser() user: JwtPayload) {
+    return this.points.exchangeOptions(query, user);
   }
 
   @Get('exchange-records')

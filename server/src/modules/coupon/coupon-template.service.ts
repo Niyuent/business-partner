@@ -22,6 +22,11 @@ import {
   UpdateCouponTemplateDto,
   ValidTypeValue,
 } from './dto/coupon-template.dto';
+import {
+  parseApplicableScope,
+  resolveAdvancedFromDto,
+  type CouponApplicableScope,
+} from './coupon-advanced';
 
 /** 列表 / 详情统一视图，前后端字段一致（金额转 number，避免 Decimal 序列化成字符串） */
 export interface CouponTemplateView {
@@ -36,6 +41,8 @@ export interface CouponTemplateView {
   faceValue: number;
   thresholdAmount: number;
   pointsCost: number;
+  /** 是否参与积分兑换（商家自选开关） */
+  exchangeEnabled: boolean;
   purchasePrice: number;
   totalStock: number;
   issuedCount: number;
@@ -48,7 +55,11 @@ export interface CouponTemplateView {
   applyScope: string;
   storeIds: number[];
   stores: Array<{ id: number; name: string }>;
+  /** 每人限领（limit_per_user）；0=不限 */
   perUserLimit: number;
+  limitPerUser: number;
+  requireGreaterThanFace: boolean;
+  applicableScope: CouponApplicableScope | null;
   status: CouponTemplateStatus;
   /** 是否允许编辑（仅 DRAFT / UNPUBLISHED）——前端直接拿它决定按钮显隐 */
   editable: boolean;
@@ -56,6 +67,17 @@ export interface CouponTemplateView {
   rules: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** 券效果看板（列表 / 详情） */
+export interface CouponEffectStats {
+  issuedCount: number;
+  totalStock: number;
+  redeemedCount: number;
+  /** 带动实付总额：关联订单 payAmount 之和 */
+  drivenPayAmount: number;
+  /** 让利总额：成功核销面值之和（≈ 核销数 × 面值） */
+  discountTotal: number;
 }
 
 /** 审计动作名（写入 audit_logs.action，GET /audit-logs?module=coupon 可按此过滤） */
@@ -127,11 +149,15 @@ export class CouponTemplateService {
     // S2.4：列表要显示「已发放 / 已核销」。模板上的 issuedCount / usedCount 是**冗余计数**
     // （发放、核销、冲正时原子自增自减），这里再用 coupon_instances 实算一次做对照：
     // 一旦两者不一致（历史数据、脚本修数、异常中断），列表页能立刻看出来，而不是默默信任计数。
-    const realCount = await this.prisma.couponInstance.groupBy({
-      by: ['templateId', 'status'],
-      where: { templateId: { in: rows.map((r) => r.id) } },
-      _count: { _all: true },
-    });
+    const ids = rows.map((r) => r.id);
+    const [realCount, effectMap] = await Promise.all([
+      this.prisma.couponInstance.groupBy({
+        by: ['templateId', 'status'],
+        where: { templateId: { in: ids } },
+        _count: { _all: true },
+      }),
+      this.loadEffectStats(ids),
+    ]);
     const statsMap = new Map<number, { issued: number; used: number; unused: number; frozen: number; expired: number }>();
     for (const row of realCount) {
       const item =
@@ -147,6 +173,7 @@ export class CouponTemplateService {
     return {
       list: rows.map((row) => {
         const real = statsMap.get(row.id) ?? { issued: 0, used: 0, unused: 0, frozen: 0, expired: 0 };
+        const effect = effectMap.get(row.id);
         return {
           ...this.toView(row),
           // 实算统计（groupBy）+ 与冗余计数的偏差标记。
@@ -162,6 +189,13 @@ export class CouponTemplateService {
               used: real.used !== row.usedCount,
             },
           },
+          effectStats: {
+            issuedCount: real.issued,
+            totalStock: row.totalStock,
+            redeemedCount: effect?.redeemedCount ?? real.used,
+            drivenPayAmount: effect?.drivenPayAmount ?? 0,
+            discountTotal: effect?.discountTotal ?? Number((real.used * Number(row.faceValue)).toFixed(2)),
+          } satisfies CouponEffectStats,
         };
       }),
       total,
@@ -203,13 +237,128 @@ export class CouponTemplateService {
         return acc;
       }, {});
 
+    const effectMap = await this.loadEffectStats([id]);
+    const effect = effectMap.get(id);
+    const used = instances.find((i) => i.status === CouponInstanceStatus.USED)?._count._all ?? 0;
+    const issued = instances.reduce((s, i) => s + i._count._all, 0);
+
     return {
       ...this.toView(template),
       stats: {
         codes: toRecord(codes),
         instances: toRecord(instances),
       },
+      effectStats: {
+        issuedCount: issued,
+        totalStock: template.totalStock,
+        redeemedCount: effect?.redeemedCount ?? used,
+        drivenPayAmount: effect?.drivenPayAmount ?? 0,
+        discountTotal:
+          effect?.discountTotal ?? Number((used * Number(template.faceValue)).toFixed(2)),
+      } satisfies CouponEffectStats,
     };
+  }
+
+  /**
+   * 券效果明细：哪些用户核销了这张券、实付多少
+   */
+  async effectDetails(
+    id: number,
+    user: JwtPayload,
+    query: { page?: number; pageSize?: number } = {},
+  ) {
+    const template = await this.prisma.couponTemplate.findUnique({ where: { id } });
+    if (!template) {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, `券模板 #${id} 不存在`);
+    }
+    await this.assertVisible(template, user);
+
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 20));
+    const where = { templateId: id, status: 'SUCCESS' as const };
+
+    const [rows, total] = await Promise.all([
+      this.prisma.redemptionRecord.findMany({
+        where,
+        orderBy: { redeemedAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          user: { select: { id: true, nickname: true, phone: true } },
+        },
+      }),
+      this.prisma.redemptionRecord.count({ where }),
+    ]);
+
+    const orderIds = rows.map((r) => r.orderId).filter((x): x is number => !!x);
+    const orders = orderIds.length
+      ? await this.prisma.order.findMany({
+          where: { id: { in: orderIds } },
+          select: { id: true, orderNo: true, payAmount: true, totalAmount: true },
+        })
+      : [];
+    const orderMap = new Map(orders.map((o) => [o.id, o]));
+
+    return {
+      list: rows.map((r) => {
+        const ord = r.orderId ? orderMap.get(r.orderId) : undefined;
+        return {
+          redemptionId: r.id,
+          code: r.code,
+          userId: r.userId,
+          userName: r.user?.nickname ?? null,
+          userPhone: r.user?.phone ?? null,
+          faceValue: Number(r.faceValue),
+          discountAmount: Number(r.discountAmount),
+          orderId: r.orderId,
+          orderNo: ord?.orderNo ?? null,
+          payAmount: ord ? Number(ord.payAmount) : null,
+          totalAmount: ord ? Number(ord.totalAmount) : null,
+          redeemedAt: r.redeemedAt,
+          storeId: r.storeId,
+          merchantId: r.merchantId,
+        };
+      }),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  /** 批量加载券效果：核销数 / 带动实付 / 让利总额 */
+  private async loadEffectStats(
+    templateIds: number[],
+  ): Promise<Map<number, { redeemedCount: number; drivenPayAmount: number; discountTotal: number }>> {
+    const map = new Map<number, { redeemedCount: number; drivenPayAmount: number; discountTotal: number }>();
+    if (!templateIds.length) return map;
+
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        templateId: number;
+        redeemedCount: bigint | number;
+        drivenPayAmount: Prisma.Decimal | number | null;
+        discountTotal: Prisma.Decimal | number | null;
+      }>
+    >(Prisma.sql`
+      SELECT
+        r.templateId AS templateId,
+        COUNT(*) AS redeemedCount,
+        COALESCE(SUM(o.payAmount), 0) AS drivenPayAmount,
+        COALESCE(SUM(r.faceValue), 0) AS discountTotal
+      FROM redemption_records r
+      LEFT JOIN orders o ON o.id = r.orderId
+      WHERE r.status = 'SUCCESS' AND r.templateId IN (${Prisma.join(templateIds)})
+      GROUP BY r.templateId
+    `);
+
+    for (const row of rows) {
+      map.set(Number(row.templateId), {
+        redeemedCount: Number(row.redeemedCount),
+        drivenPayAmount: Number(row.drivenPayAmount ?? 0),
+        discountTotal: Number(row.discountTotal ?? 0),
+      });
+    }
+    return map;
   }
 
   // ---------------------------------------------------------------- 写操作
@@ -226,7 +375,25 @@ export class CouponTemplateService {
 
     const storeIds = await this.assertStores(input.applyScope, dto.storeIds, owner.id);
 
+    const advanced = resolveAdvancedFromDto({
+      rules: dto.rules,
+      perUserLimit: dto.perUserLimit,
+      requireGreaterThanFace: dto.requireGreaterThanFace,
+      applicableScope: dto.applicableScope
+        ? parseApplicableScope(dto.applicableScope) ?? undefined
+        : undefined,
+    });
+
+    // 多联盟过渡：券挂到盟主（main）所在的首个 MAIN 联盟；没有则挂星链商盟 id=1
+    const membership = await this.prisma.merchantAlliance.findFirst({
+      where: { merchantId: main.id, role: 'MAIN' },
+      orderBy: { allianceId: 'asc' },
+      select: { allianceId: true },
+    });
+    const allianceId = membership?.allianceId ?? 1;
+
     const data: Prisma.CouponTemplateCreateInput = {
+      alliance: { connect: { id: allianceId } },
       creatorMerchant: { connect: { id: main.id } },
       ownerMerchant: { connect: { id: owner.id } },
       ownerType: (dto.ownerType as CouponOwnerType) ?? CouponOwnerType.MAIN_COUPON,
@@ -236,6 +403,7 @@ export class CouponTemplateService {
       faceValue: dto.faceValue,
       thresholdAmount: dto.thresholdAmount ?? 0,
       pointsCost: dto.pointsCost ?? 0,
+      exchangeEnabled: dto.exchangeEnabled ?? true,
       purchasePrice: dto.purchasePrice ?? 0,
       totalStock: dto.totalStock,
       validType: input.validType as never,
@@ -243,11 +411,13 @@ export class CouponTemplateService {
       validEnd: input.validEnd ?? null,
       validDays: input.validDays,
       applyScope: input.applyScope as never,
-      perUserLimit: dto.perUserLimit ?? 1,
+      perUserLimit: advanced.perUserLimit,
+      requireGreaterThanFace: advanced.requireGreaterThanFace,
+      applicableScope: advanced.applicableScope as unknown as Prisma.InputJsonValue,
       // 一律先落草稿：上架是独立动作，避免「建出来就能被发出去」
       status: CouponTemplateStatus.DRAFT,
       description: dto.description?.trim() || null,
-      rules: dto.rules?.trim() || null,
+      rules: advanced.humanRules,
       ...(storeIds.length ? { stores: { create: storeIds.map((storeId) => ({ storeId })) } } : {}),
     };
 
@@ -314,12 +484,29 @@ export class CouponTemplateService {
     }
     const storeIds = await this.assertStores(merged.applyScope, dto.storeIds, template.ownerMerchantId);
 
+    const advancedTouched =
+      dto.rules !== undefined ||
+      dto.perUserLimit !== undefined ||
+      dto.requireGreaterThanFace !== undefined ||
+      dto.applicableScope !== undefined;
+    const advanced = advancedTouched
+      ? resolveAdvancedFromDto({
+          rules: dto.rules !== undefined ? dto.rules : template.rules,
+          perUserLimit: dto.perUserLimit,
+          requireGreaterThanFace: dto.requireGreaterThanFace,
+          applicableScope: dto.applicableScope
+            ? parseApplicableScope(dto.applicableScope) ?? undefined
+            : parseApplicableScope(template.applicableScope) ?? undefined,
+        })
+      : null;
+
     const data: Prisma.CouponTemplateUpdateInput = {
       name: dto.name?.trim(),
       subtitle: dto.subtitle === undefined ? undefined : dto.subtitle.trim() || null,
       faceValue: dto.faceValue,
       thresholdAmount: dto.thresholdAmount,
       pointsCost: dto.pointsCost,
+      exchangeEnabled: dto.exchangeEnabled,
       purchasePrice: dto.purchasePrice,
       totalStock: dto.totalStock,
       validType: merged.validType as never,
@@ -327,9 +514,15 @@ export class CouponTemplateService {
       validEnd: merged.validType === 'FIXED' ? merged.validEnd : null,
       validDays: merged.validDays,
       applyScope: merged.applyScope as never,
-      perUserLimit: dto.perUserLimit,
+      ...(advanced
+        ? {
+            perUserLimit: advanced.perUserLimit,
+            requireGreaterThanFace: advanced.requireGreaterThanFace,
+            applicableScope: advanced.applicableScope as unknown as Prisma.InputJsonValue,
+            rules: advanced.humanRules,
+          }
+        : {}),
       description: dto.description === undefined ? undefined : dto.description.trim() || null,
-      rules: dto.rules === undefined ? undefined : dto.rules.trim() || null,
       ...(dto.applyScope !== undefined
         ? {
             stores: {
@@ -806,6 +999,7 @@ export class CouponTemplateService {
     faceValue: Prisma.Decimal | number;
     thresholdAmount: Prisma.Decimal | number;
     pointsCost: number;
+    exchangeEnabled?: boolean;
     purchasePrice: Prisma.Decimal | number;
     totalStock: number;
     issuedCount: number;
@@ -816,6 +1010,8 @@ export class CouponTemplateService {
     validDays: number;
     applyScope: string;
     perUserLimit: number;
+    requireGreaterThanFace?: boolean;
+    applicableScope?: Prisma.JsonValue | null;
     status: CouponTemplateStatus;
     description: string | null;
     rules: string | null;
@@ -824,6 +1020,7 @@ export class CouponTemplateService {
     stores?: Array<{ store: { id: number; name: string } }>;
   }): CouponTemplateView {
     const stores = (row.stores ?? []).map((s) => ({ id: s.store.id, name: s.store.name }));
+    const applicableScope = parseApplicableScope(row.applicableScope);
     return {
       id: row.id,
       name: row.name,
@@ -836,6 +1033,7 @@ export class CouponTemplateService {
       faceValue: Number(row.faceValue),
       thresholdAmount: Number(row.thresholdAmount),
       pointsCost: row.pointsCost,
+      exchangeEnabled: row.exchangeEnabled ?? true,
       purchasePrice: Number(row.purchasePrice),
       totalStock: row.totalStock,
       issuedCount: row.issuedCount,
@@ -849,6 +1047,9 @@ export class CouponTemplateService {
       storeIds: stores.map((s) => s.id),
       stores,
       perUserLimit: row.perUserLimit,
+      limitPerUser: row.perUserLimit,
+      requireGreaterThanFace: Boolean(row.requireGreaterThanFace),
+      applicableScope,
       status: row.status,
       editable: row.status === 'DRAFT' || row.status === 'UNPUBLISHED',
       description: row.description,

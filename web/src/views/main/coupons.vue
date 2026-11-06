@@ -51,6 +51,11 @@
             + 新建券模板
           </el-button>
         </el-form-item>
+        <el-form-item v-permission="'coupon:issue'">
+          <el-button type="success" plain @click="$router.push('/main/coupons/issue')">
+            发放代金券
+          </el-button>
+        </el-form-item>
       </el-form>
 
       <el-table v-loading="loading" :data="list" border stripe>
@@ -72,44 +77,37 @@
             <span v-if="row.thresholdAmount > 0" class="page__muted">/ 满{{ row.thresholdAmount }}可用</span>
           </template>
         </el-table-column>
-        <el-table-column label="库存" width="150">
+        <el-table-column label="积分兑换" width="130">
           <template #default="{ row }">
-            {{ row.remainingStock }} / {{ row.totalStock }}
-            <span class="page__muted">（已发 {{ row.issuedCount }}）</span>
+            <template v-if="row.pointsCost > 0">
+              <b>{{ row.pointsCost }}</b> 分
+              <span
+                class="page__muted"
+                :style="row.exchangeEnabled === false ? { color: '#c0342f' } : undefined"
+              >{{ row.exchangeEnabled === false ? '· 已关闭' : '' }}</span>
+            </template>
+            <span v-else class="page__muted">—</span>
           </template>
         </el-table-column>
-        <!-- S2.4：已发放 / 已核销用后端 groupBy 的实算值，与冗余计数并列，不一致时标红 -->
-        <el-table-column label="已发放" width="120">
+        <el-table-column label="已领/库存" width="120">
           <template #default="{ row }">
-            <span :class="{ 'page__drift': row.instanceStats?.drift.issued }">
-              {{ row.instanceStats ? row.instanceStats.issuedCount : row.issuedCount }}
-            </span>
-            <el-tooltip
-              v-if="row.instanceStats?.drift.issued"
-              placement="top"
-              :content="`实算 ${row.instanceStats.issuedCount} ≠ 模板计数 ${row.issuedCount}，疑为历史数据或脚本修数所致`"
-            >
-              <el-tag size="small" type="danger" class="page__drift-tag">偏差</el-tag>
-            </el-tooltip>
+            <b>{{ row.effectStats?.issuedCount ?? row.issuedCount }}</b>
+            <span class="page__muted"> / {{ row.effectStats?.totalStock ?? row.totalStock }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="已核销" width="120">
+        <el-table-column label="核销数" width="90">
           <template #default="{ row }">
-            <span :class="{ 'page__drift': row.instanceStats?.drift.used }">
-              {{ row.instanceStats ? row.instanceStats.usedCount : row.usedCount }}
-            </span>
-            <el-tooltip
-              v-if="row.instanceStats?.drift.used"
-              placement="top"
-              :content="`实算 ${row.instanceStats.usedCount} ≠ 模板计数 ${row.usedCount}，冲正或历史数据可能没同步`"
-            >
-              <el-tag size="small" type="danger" class="page__drift-tag">偏差</el-tag>
-            </el-tooltip>
+            {{ row.effectStats?.redeemedCount ?? row.usedCount }}
           </template>
         </el-table-column>
-        <el-table-column label="未使用" width="100">
+        <el-table-column label="带动实付" width="120" align="right">
           <template #default="{ row }">
-            <span class="page__muted">{{ row.instanceStats?.unusedCount ?? '—' }}</span>
+            <span class="page__money">¥{{ formatMoney(row.effectStats?.drivenPayAmount ?? 0) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="让利总额" width="120" align="right">
+          <template #default="{ row }">
+            <span class="page__loss">¥{{ formatMoney(row.effectStats?.discountTotal ?? 0) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="有效期" min-width="170">
@@ -130,10 +128,20 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="320" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="$router.push(`/main/coupons/${row.id}`)">
               详情
+            </el-button>
+            <el-button link type="primary" @click="openEffect(row)">效果明细</el-button>
+            <el-button
+              v-if="row.status === 'PUBLISHED'"
+              v-permission="'coupon:issue'"
+              link
+              type="success"
+              @click="$router.push(`/main/coupons/issue?templateId=${row.id}`)"
+            >
+              发放
             </el-button>
             <!-- 按钮级权限：编辑只在 DRAFT / UNPUBLISHED 出现（后端 TEMPLATE_NOT_EDITABLE 二次兜底） -->
             <el-button
@@ -182,6 +190,57 @@
         @current-change="load"
       />
     </el-card>
+
+    <el-dialog
+      v-model="effectVisible"
+      :title="`券效果明细 · ${effectRow?.name ?? ''}`"
+      width="860px"
+      destroy-on-close
+    >
+      <div v-if="effectRow?.effectStats" class="page__effect-summary">
+        <span>已领 {{ effectRow.effectStats.issuedCount }}/{{ effectRow.effectStats.totalStock }}</span>
+        <span>核销 {{ effectRow.effectStats.redeemedCount }}</span>
+        <span>带动实付 ¥{{ formatMoney(effectRow.effectStats.drivenPayAmount) }}</span>
+        <span>让利 ¥{{ formatMoney(effectRow.effectStats.discountTotal) }}</span>
+      </div>
+      <el-table v-loading="effectLoading" :data="effectList" border size="small" max-height="420">
+        <el-table-column prop="redeemedAt" label="核销时间" min-width="160">
+          <template #default="{ row }">{{ formatDt(row.redeemedAt) }}</template>
+        </el-table-column>
+        <el-table-column label="用户" min-width="140">
+          <template #default="{ row }">
+            {{ row.userName || '—' }}
+            <span class="page__muted">#{{ row.userId }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="code" label="券码" width="140" />
+        <el-table-column prop="orderNo" label="订单号" min-width="140" />
+        <el-table-column label="订单总额" width="100" align="right">
+          <template #default="{ row }">{{ row.totalAmount != null ? `¥${formatMoney(row.totalAmount)}` : '—' }}</template>
+        </el-table-column>
+        <el-table-column label="实付" width="100" align="right">
+          <template #default="{ row }">
+            <b v-if="row.payAmount != null">¥{{ formatMoney(row.payAmount) }}</b>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="让利" width="90" align="right">
+          <template #default="{ row }">¥{{ formatMoney(row.discountAmount) }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="尚无核销记录" :image-size="64" />
+        </template>
+      </el-table>
+      <el-pagination
+        class="page__pager"
+        background
+        layout="total, prev, pager, next"
+        :total="effectTotal"
+        v-model:current-page="effectPage"
+        :page-size="10"
+        @current-change="loadEffect"
+      />
+    </el-dialog>
   </div>
 </template>
 
@@ -191,6 +250,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { couponTemplateApi } from '@/api/coupon-template';
 import type {
   ApplyScope,
+  CouponEffectDetailRow,
   CouponOwnerType,
   CouponTemplate,
   CouponTemplateStatus,
@@ -208,6 +268,42 @@ import {
 const list = ref<CouponTemplate[]>([]);
 const total = ref(0);
 const loading = ref(false);
+
+const effectVisible = ref(false);
+const effectLoading = ref(false);
+const effectRow = ref<CouponTemplate | null>(null);
+const effectList = ref<CouponEffectDetailRow[]>([]);
+const effectTotal = ref(0);
+const effectPage = ref(1);
+
+function formatMoney(n: number) {
+  return Number(n || 0).toFixed(2);
+}
+function formatDt(iso: string) {
+  return iso ? iso.replace('T', ' ').slice(0, 19) : '—';
+}
+
+async function openEffect(row: CouponTemplate) {
+  effectRow.value = row;
+  effectPage.value = 1;
+  effectVisible.value = true;
+  await loadEffect();
+}
+
+async function loadEffect() {
+  if (!effectRow.value) return;
+  effectLoading.value = true;
+  try {
+    const res = await couponTemplateApi.effectDetails(effectRow.value.id, {
+      page: effectPage.value,
+      pageSize: 10,
+    });
+    effectList.value = res.list;
+    effectTotal.value = res.total;
+  } finally {
+    effectLoading.value = false;
+  }
+}
 
 const query = reactive({
   page: 1,
@@ -280,5 +376,21 @@ onMounted(load);
 }
 .page__drift-tag {
   margin-left: 6px;
+}
+.page__money {
+  color: #059669;
+  font-variant-numeric: tabular-nums;
+}
+.page__loss {
+  color: #dc2626;
+  font-variant-numeric: tabular-nums;
+}
+.page__effect-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: #475569;
 }
 </style>

@@ -100,7 +100,7 @@ export class EarnPointsDto {
   @Max(9_999_999)
   amount: number;
 
-  @ApiPropertyOptional({ description: '订单 id。传入即启用「一单只送一次积分」幂等；不传则不幂等' })
+  @ApiPropertyOptional({ description: '订单 id。传入即启用「一单只送一次积分」幂等；与 orderNo / requestId 二选一即可' })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -112,6 +112,24 @@ export class EarnPointsDto {
   @IsString()
   @Length(1, 32)
   orderNo?: string;
+
+  @ApiProperty({
+    example: 1,
+    description: '发放到哪个联盟的积分池（必填）。商家必须属于该联盟。',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  allianceId!: number;
+
+  @ApiPropertyOptional({
+    description:
+      '扫码录单防重键。与 allianceId 组合幂等（同 requestId 不同联盟视为不同请求）。未传 orderId/orderNo 时用于自动建消费订单。',
+  })
+  @IsOptional()
+  @IsString()
+  @Length(1, 32)
+  requestId?: string;
 
   @ApiPropertyOptional({ description: '产生消费的商家（平台管理员必传；商家/店员由 JWT 推导）' })
   @IsOptional()
@@ -176,6 +194,15 @@ export class ExchangePointsDto {
   @IsPositive()
   userId: number;
 
+  @ApiProperty({
+    example: 1,
+    description: '从哪个联盟积分池扣减（必填）。必须与券模板所属 allianceId 一致。',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  allianceId!: number;
+
   @ApiProperty({ example: 1001, description: '要兑换的券模板' })
   @Type(() => Number)
   @IsInt()
@@ -197,6 +224,36 @@ export class ExchangePointsDto {
   @IsString()
   @Length(0, 255)
   remark?: string;
+}
+
+/** 可兑商品清单查询 */
+export class QueryExchangeOptionsDto {
+  @ApiProperty({ example: 1001, description: '兑换用户（H5 为当前用户，后台可代客查看）' })
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  userId: number;
+
+  @ApiPropertyOptional({
+    example: 1,
+    description: '联盟；不传则取该用户最近一次获得积分的联盟',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  allianceId?: number;
+
+  @ApiPropertyOptional({
+    example: 2,
+    description:
+      '当前所在商家（可选）。若该商家在本联盟是附属身份，则只能看到主体商家的券 —— 因为附属积分只能兑主体商品。',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  merchantId?: number;
 }
 
 /** 兑换记录查询 */

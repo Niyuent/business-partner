@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { onPullDownRefresh, onReachBottom, onShow } from '@dcloudio/uni-app';
 import NetworkBanner from '@/components/NetworkBanner.vue';
 import { dayText, fetchPointAccount, fetchPointTransactions } from '@/services/member';
+import type { MerchantPointBucket } from '@/services/member';
 import { friendlyMessage } from '@/utils/errors';
 
 const loading = ref(true);
@@ -10,6 +11,8 @@ const loadingMore = ref(false);
 const errorText = ref('');
 /** 汇总取自账户接口的真实全量数据；拉不到就整块不渲染，不用流水列表去凑数字。 */
 const summary = ref<{ available: number; expiringSoon: number } | null>(null);
+/** 按发分商家拆开的可用积分：在哪家消费就在哪家获得 */
+const buckets = ref<MerchantPointBucket[]>([]);
 
 async function loadSummary() {
   try {
@@ -18,8 +21,10 @@ async function loadSummary() {
       available: data.summary?.available ?? data.account?.balance ?? 0,
       expiringSoon: data.summary?.expiringSoon ?? 0,
     };
+    buckets.value = data.byMerchant ?? [];
   } catch {
     summary.value = null;
+    buckets.value = [];
   }
 }
 type PointRow = {
@@ -139,7 +144,30 @@ onReachBottom(() => more());
 
     <view class="pm-body">
       <view class="pm-card hint">
-        通用积分可在所有店换券，专属积分仅限在主体店换券
+        主体积分可兑所有店的商品；附属积分只能兑主体商家的商品
+      </view>
+
+      <view v-if="buckets.length" class="pm-card pm-card--flush byshop">
+        <view class="byshop__head">
+          <text class="byshop__title">按店查看</text>
+          <text class="byshop__sub">在哪家消费就在哪家获得</text>
+        </view>
+        <view v-for="b in buckets" :key="b.merchantId" class="shop">
+          <view class="shop__main">
+            <view class="shop__top">
+              <text class="shop__name">{{ b.merchantName }}</text>
+              <text class="pm-pill" :class="b.role === 'SUB' ? 'pm-pill--warn' : 'pm-pill--teal'">
+                {{ b.kindName }}
+              </text>
+            </view>
+            <text class="shop__scope">{{ b.exchangeScope }}</text>
+            <text v-if="b.expiringSoon > 0" class="shop__soon">{{ b.expiringSoon }} 分即将过期</text>
+          </view>
+          <view class="shop__right">
+            <text class="shop__num">{{ b.available }}</text>
+            <text class="shop__unit">分</text>
+          </view>
+        </view>
       </view>
 
       <view v-if="loading && !list.length">
@@ -186,6 +214,34 @@ onReachBottom(() => more());
   background: #e8fbf7; border-color: #c7f5eb;
   margin-bottom: 20rpx;
 }
+
+.byshop { margin-bottom: 20rpx; }
+.byshop__head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  padding: 26rpx 30rpx 18rpx;
+}
+.byshop__title { font-size: 27rpx; font-weight: 700; color: #0e1f26; }
+.byshop__sub { font-size: 21rpx; color: #8a9aa3; }
+
+.shop {
+  display: flex; align-items: center; gap: 20rpx;
+  padding: 22rpx 30rpx;
+}
+.shop + .shop { border-top: 1rpx solid #f2f6f7; }
+.shop__main { flex: 1; min-width: 0; }
+.shop__top { display: flex; align-items: center; gap: 12rpx; flex-wrap: wrap; }
+.shop__name {
+  font-size: 26rpx; font-weight: 600; color: #0e1f26;
+  max-width: 340rpx; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.shop__scope { display: block; margin-top: 8rpx; font-size: 21rpx; color: #8a9aa3; line-height: 1.4; }
+.shop__soon { display: block; margin-top: 6rpx; font-size: 20rpx; color: #c0342f; }
+.shop__right { display: flex; align-items: baseline; gap: 4rpx; flex-shrink: 0; }
+.shop__num {
+  font-size: 32rpx; font-weight: 800; color: #00766a;
+  font-variant-numeric: tabular-nums;
+}
+.shop__unit { font-size: 20rpx; color: #8a9aa3; }
 
 .rec {
   display: flex; align-items: center; gap: 20rpx;

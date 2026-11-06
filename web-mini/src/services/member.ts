@@ -28,6 +28,23 @@ export interface AlliancePointAccount {
   sub_points?: number;
 }
 
+/** 按发分商家拆开的可用积分：在哪家消费就在哪家获得积分 */
+export interface MerchantPointBucket {
+  merchantId: number;
+  merchantName: string;
+  role: 'MAIN' | 'SUB' | null;
+  pointKind: 'UNIVERSAL' | 'EXCLUSIVE';
+  /** 「主体积分」/「附属积分」 */
+  kindName: string;
+  /** 「可兑主体商品与全部附属商品」/「仅可兑主体商家商品」 */
+  exchangeScope: string;
+  available: number;
+  expired: number;
+  expiringSoon: number;
+  /** 这些分能在哪些联盟花（桥店：发分商家同属多个联盟） */
+  allianceIds: number[];
+}
+
 export interface PointAccount {
   account: {
     balance: number;
@@ -40,6 +57,8 @@ export interface PointAccount {
     sub_points?: number;
   };
   accounts?: AlliancePointAccount[];
+  /** 按商家分组的可用积分（C 端「我的积分」按店展示） */
+  byMerchant?: MerchantPointBucket[];
   lastEarnAllianceId?: number | null;
   summary: {
     available: number;
@@ -101,6 +120,59 @@ export function fetchCouponTemplates(page: number, pageSize = 10, allianceId?: n
   const aid = allianceId && allianceId > 0 ? `&allianceId=${allianceId}` : '';
   return request<PageResult<CouponTemplate>>({
     url: `/h5/coupon-templates?page=${page}&pageSize=${pageSize}${aid}`,
+  });
+}
+
+/** 可兑商品：哪几家店的分能兑它 */
+export interface ExchangeOptionItem {
+  templateId: number;
+  name: string;
+  subtitle: string | null;
+  ownerType: 'MAIN_COUPON' | 'SUB_COUPON';
+  ownerMerchantId: number;
+  ownerMerchantName: string | null;
+  faceValue: number;
+  thresholdAmount: number;
+  pointsCost: number;
+  validDays: number;
+  remainingStock: number;
+  perUserLimit: number;
+  owned: number;
+  /** MAIN=只认主体分；BOTH=两种分都行 */
+  payWith: 'MAIN' | 'BOTH';
+  payWithText: string;
+  usablePoints: number;
+  affordable: boolean;
+  limitReached: boolean;
+  eligibleMerchants: Array<{
+    merchantId: number;
+    merchantName: string;
+    role: 'MAIN' | 'SUB';
+    points: number;
+  }>;
+}
+
+export interface ExchangeOptions {
+  userId: number;
+  allianceId: number;
+  allianceName: string;
+  pool: { mainPoints: number; subPoints: number; total: number };
+  viewAsSub: boolean;
+  items: ExchangeOptionItem[];
+  affordableCount: number;
+}
+
+/**
+ * 可兑商品清单（按我的可用积分过滤）
+ *
+ * `merchantId` 是「当前在哪家店逛」的上下文：传附属商家时只会返回主体商家的券。
+ */
+export function fetchExchangeOptions(params?: { allianceId?: number; merchantId?: number }) {
+  const qs: string[] = [];
+  if (params?.allianceId) qs.push(`allianceId=${params.allianceId}`);
+  if (params?.merchantId) qs.push(`merchantId=${params.merchantId}`);
+  return request<ExchangeOptions>({
+    url: `/h5/points/exchange-options${qs.length ? `?${qs.join('&')}` : ''}`,
   });
 }
 

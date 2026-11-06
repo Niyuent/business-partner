@@ -40,9 +40,35 @@ export class H5Controller {
   }
 
   @Get('coupon-templates')
-  @ApiOperation({ summary: '可兑换券列表（分页）' })
-  couponTemplates(@Query('page') page?: string, @Query('pageSize') pageSize?: string) {
-    return this.h5.couponTemplates(Number(page) || 1, Number(pageSize) || 10);
+  @ApiOperation({
+    summary: '可兑换券列表（按联盟过滤）',
+    description: '必传 allianceId，只返回该联盟下已上架且可积分兑换的券；含 ownerType 供前端提示。',
+  })
+  couponTemplates(
+    @Query('allianceId') allianceId?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.h5.couponTemplates(Number(allianceId), Number(page) || 1, Number(pageSize) || 10);
+  }
+
+  @Get('points/exchange-options')
+  @ApiOperation({
+    summary: '可兑商品清单（按我的可用积分过滤，标注哪几家店的分能兑）',
+    description:
+      '规则：主体商家发的分可兑「主体商品 + 全部附属商品」；附属商家发的分「只能兑主体商品」。' +
+      '每件商品附带 eligibleMerchants（哪几家店发的分能兑它）、payWith（MAIN=仅主体分 / BOTH=两种都行）与 affordable。',
+  })
+  exchangeOptions(
+    @CurrentUser() user: UserJwtPayload,
+    @Query('allianceId') allianceId?: string,
+    @Query('merchantId') merchantId?: string,
+  ) {
+    return this.h5.exchangeOptions(
+      user,
+      allianceId ? Number(allianceId) : undefined,
+      merchantId ? Number(merchantId) : undefined,
+    );
   }
 
   @Get('my/coupons')
@@ -64,9 +90,11 @@ export class H5Controller {
   }
 
   @Get('templates')
-  @ApiOperation({ summary: '可兑换券列表（已上架 + 有库存 + 设了兑换积分）' })
-  templates() {
-    return this.h5.templates();
+  @ApiOperation({
+    summary: '可兑换券列表（已上架 + 有库存 + 设了兑换积分；可按 allianceId 过滤）',
+  })
+  templates(@Query('allianceId') allianceId?: string) {
+    return this.h5.templates(allianceId ? Number(allianceId) : undefined);
   }
 
   @Get('exchange-records')

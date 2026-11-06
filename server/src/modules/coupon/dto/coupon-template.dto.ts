@@ -4,6 +4,7 @@ import {
   ArrayNotEmpty,
   ArrayUnique,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -145,6 +146,14 @@ export class CreateCouponTemplateDto {
   @Min(0)
   pointsCost?: number;
 
+  @ApiPropertyOptional({
+    description: '是否参与积分兑换（商家自选开关）。关掉即从兑换商城下架，已发出的券不受影响',
+    example: true,
+  })
+  @IsOptional()
+  @IsBoolean()
+  exchangeEnabled?: boolean;
+
   @ApiPropertyOptional({ description: '采购结算价（元）', example: 15 })
   @IsOptional()
   @Type(() => Number)
@@ -207,12 +216,28 @@ export class CreateCouponTemplateDto {
   @IsPositive({ each: true })
   storeIds?: number[];
 
-  @ApiPropertyOptional({ description: '每人限领/限用张数', example: 1 })
+  @ApiPropertyOptional({ description: '每人限领/限用张数；0=不限', example: 1 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(1)
+  @Min(0)
+  @Max(99)
   perUserLimit?: number;
+
+  @ApiPropertyOptional({
+    description: '核销时是否要求订单实付金额 > 面值（也可通过 rules 内 [ADV] 写入）',
+    example: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  requireGreaterThanFace?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      '高级适用范围 JSON（claimLimitMode/productScope/productIds/issueDeadline）；也可通过 rules 内 [ADV] 写入',
+  })
+  @IsOptional()
+  applicableScope?: Record<string, unknown>;
 
   @ApiPropertyOptional({ example: '满 100 元可用，不兑现不找零' })
   @IsOptional()
@@ -220,10 +245,13 @@ export class CreateCouponTemplateDto {
   @Length(1, 500)
   description?: string;
 
-  @ApiPropertyOptional({ example: '同一订单仅可使用 1 张，不可叠加' })
+  @ApiPropertyOptional({
+    example: '同一订单仅可使用 1 张，不可叠加',
+    description: '可含过渡期 [ADV]...[/ADV] 块，服务端会解析落库并剥离',
+  })
   @IsOptional()
   @IsString()
-  @Length(1, 500)
+  @Length(1, 4000)
   rules?: string;
 }
 
@@ -261,6 +289,11 @@ export class UpdateCouponTemplateDto {
   @IsInt()
   @Min(0)
   pointsCost?: number;
+
+  @ApiPropertyOptional({ description: '是否参与积分兑换' })
+  @IsOptional()
+  @IsBoolean()
+  exchangeEnabled?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -316,12 +349,22 @@ export class UpdateCouponTemplateDto {
   @IsPositive({ each: true })
   storeIds?: number[];
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: '每人限领；0=不限' })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(1)
+  @Min(0)
+  @Max(99)
   perUserLimit?: number;
+
+  @ApiPropertyOptional({ description: '核销要求实付 > 面值' })
+  @IsOptional()
+  @IsBoolean()
+  requireGreaterThanFace?: boolean;
+
+  @ApiPropertyOptional({ description: '高级适用范围 JSON' })
+  @IsOptional()
+  applicableScope?: Record<string, unknown>;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -329,9 +372,9 @@ export class UpdateCouponTemplateDto {
   @Length(1, 500)
   description?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: '可含过渡期 [ADV] 块' })
   @IsOptional()
   @IsString()
-  @Length(1, 500)
+  @Length(1, 4000)
   rules?: string;
 }

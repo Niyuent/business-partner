@@ -397,6 +397,8 @@ export interface CouponTemplate {
   faceValue: number;
   thresholdAmount: number;
   pointsCost: number;
+  /** 是否参与积分兑换（商家自选开关）：关掉即从兑换商城下架，已发出的券不受影响 */
+  exchangeEnabled?: boolean;
   purchasePrice: number;
   totalStock: number;
   issuedCount: number;
@@ -410,6 +412,16 @@ export interface CouponTemplate {
   storeIds: number[];
   stores: Array<{ id: number; name: string }>;
   perUserLimit: number;
+  /** 与 perUserLimit 同义（limit_per_user） */
+  limitPerUser?: number;
+  requireGreaterThanFace?: boolean;
+  applicableScope?: {
+    claimLimitMode?: 'UNLIMITED' | 'PER_USER' | 'NEW_CUSTOMER';
+    productScope?: 'ALL' | 'SPECIFIED' | 'EXCLUDE_SALE';
+    productIds?: string[];
+    issueDeadlineType?: 'PERMANENT' | 'DATE';
+    issueDeadline?: string | null;
+  } | null;
   status: CouponTemplateStatus;
   /** 后端给好的结论：仅 DRAFT / UNPUBLISHED 为 true，前端直接用它决定编辑按钮 */
   editable: boolean;
@@ -430,6 +442,14 @@ export interface CouponTemplate {
     frozenCount: number;
     expiredCount: number;
     drift: { issued: boolean; used: boolean };
+  };
+  /** 券效果看板 */
+  effectStats?: {
+    issuedCount: number;
+    totalStock: number;
+    redeemedCount: number;
+    drivenPayAmount: number;
+    discountTotal: number;
   };
 }
 
@@ -469,6 +489,25 @@ export interface CouponTemplateStats {
 
 export interface CouponTemplateDetail extends CouponTemplate {
   stats: CouponTemplateStats;
+  effectStats?: CouponTemplate['effectStats'];
+}
+
+/** GET /coupon-templates/:id/effect-details */
+export interface CouponEffectDetailRow {
+  redemptionId: number;
+  code: string;
+  userId: number;
+  userName: string | null;
+  userPhone: string | null;
+  faceValue: number;
+  discountAmount: number;
+  orderId: number | null;
+  orderNo: string | null;
+  payAmount: number | null;
+  totalAmount: number | null;
+  redeemedAt: string;
+  storeId: number | null;
+  merchantId: number | null;
 }
 
 /** POST /coupon-templates */
@@ -481,6 +520,8 @@ export interface CreateCouponTemplatePayload {
   faceValue: number;
   thresholdAmount?: number;
   pointsCost?: number;
+  /** 是否参与积分兑换（商家自选开关） */
+  exchangeEnabled?: boolean;
   purchasePrice?: number;
   totalStock: number;
   validType?: ValidType;
