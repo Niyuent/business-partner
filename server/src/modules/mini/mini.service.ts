@@ -465,18 +465,64 @@ export class MiniService {
     if (!this.isUser(user)) {
       throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '请用会员身份查看联盟');
     }
-    const mains = await this.prisma.merchant.findMany({
-      where: { type: 'MAIN', status: 'APPROVED' },
+    type MerchantLite = {
+      id: number;
+      name: string;
+      city?: string | null;
+      district?: string | null;
+      address?: string | null;
+    };
+
+    // 入口以「联盟」为准，而不是 merchants.type。
+    // 主体身份是按联盟定的：城南旗舰店在联盟1 是附属、在「城南商圈」是主体，
+    // 用 type='MAIN' 当筛子会让它自己的联盟整个不出现。
+    const headRows = await this.prisma.alliance.findMany({
+      where: { mainMerchant: { status: 'APPROVED' } },
       select: {
         id: true,
         name: true,
-        city: true,
-        district: true,
-        address: true,
+        mainMerchantId: true,
+        mainMerchant: {
+          select: { id: true, name: true, city: true, district: true, address: true },
+        },
       },
       orderBy: { id: 'asc' },
       take: 20,
     });
+
+    // 同一主体理论上只挂一个联盟，去重防止 chip 出现重复项
+    const mainSeen = new Set<number>();
+    const heads = headRows.filter((row) => {
+      if (mainSeen.has(row.mainMerchantId)) return false;
+      mainSeen.add(row.mainMerchantId);
+      return true;
+    });
+
+    // 老库还没有联盟表数据时，退回按 type='MAIN' 的商家列，避免整页空白
+    type AllianceHead = MerchantLite & {
+      /** 联盟名：chip 与区块标题用 */
+      label: string;
+      /** 主体商家名：商家卡片用（联盟名和商家名常常不同，城南商圈 → 城南旗舰店） */
+      merchantName: string;
+    };
+    const mains: AllianceHead[] = heads.length
+      ? heads.map((row) => ({
+          id: row.mainMerchantId,
+          name: row.mainMerchant.name,
+          merchantName: row.mainMerchant.name,
+          label: row.name || row.mainMerchant.name,
+          city: row.mainMerchant.city,
+          district: row.mainMerchant.district,
+          address: row.mainMerchant.address,
+        }))
+      : (
+          await this.prisma.merchant.findMany({
+            where: { type: 'MAIN', status: 'APPROVED' },
+            select: { id: true, name: true, city: true, district: true, address: true },
+            orderBy: { id: 'asc' },
+            take: 20,
+          })
+        ).map((row) => ({ ...row, label: row.name, merchantName: row.name }));
     if (!mains.length) return { alliances: [], total: 0 };
 
     // 会员在每家商家「攒了多少分 / 还剩多少分」，一次聚合拿到，拼进商家卡片。
@@ -504,38 +550,79 @@ export class MiniService {
     }
 
     const mainIds = mains.map((row) => row.id);
-    const [subs, stores] = await Promise.all([
-      this.prisma.merchant.findMany({
-        where: { parentId: { in: mainIds }, status: 'APPROVED' },
-        select: {
-          id: true,
-          name: true,
-          parentId: true,
-          city: true,
-          district: true,
-          address: true,
-        },
-        orderBy: { id: 'asc' },
-      }),
-      this.prisma.store.findMany({
-        where: {
-          status: 'OPEN',
-          merchant: {
-            status: 'APPROVED',
-            OR: [{ id: { in: mainIds } }, { parentId: { in: mainIds } }],
+
+    // 联盟成员有两个来源，取并集：
+    // 1) merchant_alliances —— 多联盟模型（一家店可同时挂在几个联盟下，积分通兑按这个算）
+    // 2) merchants.parentId —— 历史层级（早期入驻只记父子关系，没有联盟成员表）
+    // 只认 1) 会漏掉老数据，只认 2) 会漏掉「一家店挂两个联盟」。
+    const allianceRows = heads.map((row) => ({ id: row.id, mainMerchantId: row.mainMerchantId }));
+    const parentSubs = await this.prisma.merchant.findMany({
+      where: { parentId: { in: mainIds }, status: 'APPROVED' },
+      select: {
+        id: true,
+        name: true,
+        parentId: true,
+        city: true,
+        district: true,
+        address: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+
+    const members = allianceRows.length
+      ? await this.prisma.merchantAlliance.findMany({
+          where: { allianceId: { in: allianceRows.map((row) => row.id) } },
+          select: { allianceId: true, merchantId: true },
+        })
+      : [];
+
+    const mainOfAlliance = new Map(allianceRows.map((row) => [row.id, row.mainMerchantId]));
+    const childIdsOf = new Map<number, Set<number>>();
+    const addChild = (mainId: number, merchantId: number) => {
+      if (merchantId === mainId) return; // 主体自己不算附属
+      const bucket = childIdsOf.get(mainId) ?? new Set<number>();
+      bucket.add(merchantId);
+      childIdsOf.set(mainId, bucket);
+    };
+    for (const row of parentSubs) {
+      if (row.parentId) addChild(row.parentId, row.id);
+    }
+    for (const row of members) {
+      const mainId = mainOfAlliance.get(row.allianceId);
+      if (mainId != null) addChild(mainId, row.merchantId);
+    }
+
+    const known = new Map<number, MerchantLite>();
+    mains.forEach((row) => known.set(row.id, row));
+    parentSubs.forEach((row) => known.set(row.id, row));
+
+    // 只通过联盟挂进来的商家（不在任何 parentId 层级里）要单独补查一次档案
+    const missingIds = [...new Set([...childIdsOf.values()].flatMap((set) => [...set]))].filter(
+      (id) => !known.has(id),
+    );
+    if (missingIds.length) {
+      const extra = await this.prisma.merchant.findMany({
+        where: { id: { in: missingIds }, status: 'APPROVED' },
+        select: { id: true, name: true, city: true, district: true, address: true },
+      });
+      extra.forEach((row) => known.set(row.id, row));
+    }
+
+    const allMerchantIds = [...known.keys()];
+    const stores = allMerchantIds.length
+      ? await this.prisma.store.findMany({
+          where: { status: 'OPEN', merchantId: { in: allMerchantIds } },
+          select: {
+            id: true,
+            name: true,
+            merchantId: true,
+            district: true,
+            address: true,
+            businessHours: true,
           },
-        },
-        select: {
-          id: true,
-          name: true,
-          merchantId: true,
-          district: true,
-          address: true,
-          businessHours: true,
-        },
-        orderBy: { id: 'asc' },
-      }),
-    ]);
+          orderBy: { id: 'asc' },
+        })
+      : [];
 
     const storesOf = new Map<number, typeof stores>();
     stores.forEach((store) => {
@@ -544,21 +631,7 @@ export class MiniService {
       storesOf.set(store.merchantId, bucket);
     });
 
-    const subsOf = new Map<number, typeof subs>();
-    subs.forEach((row) => {
-      if (!row.parentId) return;
-      const bucket = subsOf.get(row.parentId) || [];
-      bucket.push(row);
-      subsOf.set(row.parentId, bucket);
-    });
-
-    const toPlace = (merchant: {
-      id: number;
-      name: string;
-      city?: string | null;
-      district?: string | null;
-      address?: string | null;
-    }, role: 'MAIN' | 'SUB') => {
+    const toPlace = (merchant: MerchantLite, role: 'MAIN' | 'SUB') => {
       const shopList = storesOf.get(merchant.id) || [];
       const primary = shopList[0];
       const address =
@@ -583,11 +656,19 @@ export class MiniService {
     };
 
     const alliances = mains.map((main) => {
-      const children = subsOf.get(main.id) || [];
-      const merchants = [toPlace(main, 'MAIN'), ...children.map((row) => toPlace(row, 'SUB'))];
+      const children = [...(childIdsOf.get(main.id) ?? new Set<number>())]
+        .map((id) => known.get(id))
+        .filter((row): row is MerchantLite => !!row)
+        .sort((a, b) => a.id - b.id);
+      const merchants = [
+        // 主体卡片报商家名，不报联盟名，否则「城南商圈」会冒充成一家店
+        toPlace({ ...main, name: main.merchantName }, 'MAIN'),
+        ...children.map((row) => toPlace(row, 'SUB')),
+      ];
       return {
         id: main.id,
-        name: main.name,
+        /** 联盟名（不是商家名），对应 alliances.name */
+        name: main.label,
         city: main.city || '',
         merchantCount: merchants.length,
         merchants,
