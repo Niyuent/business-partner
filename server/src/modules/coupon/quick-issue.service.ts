@@ -45,6 +45,10 @@ export class QuickIssueService {
     const itemName = dto.itemName?.trim() || '';
     let faceValue = Number(dto.faceValue ?? 0);
     let threshold = dto.thresholdAmount ?? 0;
+    // 积分兑换价：>0 则该券进入积分兑换商城，会员花 N 积分兑换。
+    // 这里只做兜底（DTO 已校验），Floor 防止前端传小数。
+    const pointsCost = Math.max(0, Math.floor(Number(dto.pointsCost ?? 0)));
+    const exchangeEnabled = dto.exchangeEnabled ?? true;
 
     if (benefitType === 'ITEM') {
       if (!itemName) {
@@ -148,7 +152,8 @@ export class QuickIssueService {
           couponType: 'VOUCHER',
           faceValue,
           thresholdAmount: threshold,
-          pointsCost: 0,
+          pointsCost,
+          exchangeEnabled,
           purchasePrice: 0,
           totalStock,
           validType: 'AFTER_RECEIVE_DAYS',
@@ -218,6 +223,8 @@ export class QuickIssueService {
             itemName: benefitType === 'ITEM' ? itemName : null,
             faceValue,
             thresholdAmount: threshold,
+            pointsCost,
+            exchangeEnabled,
             validDays,
             totalStock,
             ownerType,
@@ -282,6 +289,8 @@ export class QuickIssueService {
           itemName: benefitType === 'ITEM' ? itemName : null,
           faceValue: Number(template.faceValue),
           thresholdAmount: Number(template.thresholdAmount),
+          pointsCost: Number(template.pointsCost),
+          exchangeEnabled: template.exchangeEnabled,
           validDays,
           totalStock,
           status: template.status,
@@ -307,6 +316,8 @@ export class QuickIssueService {
       itemName: benefitType === 'ITEM' ? itemName : null,
       faceValue: Number(template.faceValue),
       thresholdAmount: Number(template.thresholdAmount),
+      pointsCost: Number(template.pointsCost),
+      exchangeEnabled: template.exchangeEnabled,
       validDays,
       totalStock,
       status: template.status,

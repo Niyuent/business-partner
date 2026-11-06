@@ -35,6 +35,10 @@ export function quickIssueCoupon(body: {
   itemName?: string;
   faceValue?: number;
   thresholdAmount?: number;
+  /** 积分兑换所需积分；>0 时该券进入积分兑换商城，会员花 N 积分兑换 */
+  pointsCost?: number;
+  /** 是否上架积分兑换商城；不传由后端推断（有积分价自动上架） */
+  exchangeEnabled?: boolean;
   validDays: number;
   totalStock: number;
   targetMerchantIds?: number[];
@@ -51,6 +55,8 @@ export function quickIssueCoupon(body: {
     itemName?: string | null;
     faceValue: number;
     thresholdAmount: number;
+    pointsCost?: number;
+    exchangeEnabled?: boolean;
     validDays: number;
     totalStock: number;
     status: string;

@@ -42,6 +42,8 @@ const createForm = ref({
   itemName: '',
   faceValue: 15,
   thresholdAmount: 0,
+  /** 积分兑换所需积分；>0 时该券进入积分兑换商城，会员花 N 积分兑换 */
+  pointsCost: 0,
   validDays: 7,
   totalStock: 100,
 });
@@ -92,14 +94,16 @@ const createPreview = computed(() => {
   const f = createForm.value;
   const days = Number(f.validDays) || 7;
   const stock = Number(f.totalStock) || 0;
+  const cost = Math.max(0, Math.floor(Number(f.pointsCost) || 0));
+  const costText = cost > 0 ? ` · 会员花 ${cost} 积分兑换` : '';
   if (f.benefitType === 'ITEM') {
     const item = f.itemName.trim() || '（请填写物品）';
-    return `本次将发放 ${stock} 张「${item}」兑换券（有效期${days}天）`;
+    return `本次将发放 ${stock} 张「${item}」兑换券（有效期${days}天）${costText}`;
   }
   const face = Number(f.faceValue) || 0;
   const thr = Number(f.thresholdAmount) || 0;
   const thrText = thr > 0 ? `满${thr}减${face}` : `${face}元无门槛`;
-  return `本次将发放 ${stock} 张 ${thrText}券（有效期${days}天）`;
+  return `本次将发放 ${stock} 张 ${thrText}券（有效期${days}天）${costText}`;
 });
 
 const canSubmit = computed(() => {
@@ -183,6 +187,7 @@ function openCreateDrawer() {
     itemName: '',
     faceValue: 15,
     thresholdAmount: 0,
+    pointsCost: 0,
     validDays: 7,
     totalStock: 100,
   };
@@ -212,6 +217,11 @@ async function onQuickCreate() {
   const itemName = f.itemName.trim();
   const face = Number(f.faceValue) || 0;
   const thr = Number(f.thresholdAmount) || 0;
+  const cost = Math.max(0, Math.floor(Number(f.pointsCost) || 0));
+  if (cost > 1000000) {
+    uni.showToast({ title: '兑换积分不能超过 100 万', icon: 'none' });
+    return;
+  }
 
   if (f.benefitType === 'ITEM') {
     if (!itemName) {
@@ -254,6 +264,8 @@ async function onQuickCreate() {
       validDays: days,
       totalStock: stock,
       quantity: Math.min(50, Math.max(1, Number(quantity.value) || 1)),
+      // 积分兑换价：>0 时该券进入积分兑换商城，会员花 N 积分兑换（后端据此自动上架）
+      pointsCost: cost,
       ...scope,
     };
     if (f.benefitType === 'ITEM') {
@@ -678,6 +690,11 @@ async function onIssue() {
             <input v-model.number="createForm.thresholdAmount" class="inp" type="digit" />
           </template>
 
+          <!-- 积分兑换价：>0 时该券进入会员的积分兑换商城，会员花 N 积分兑换 -->
+          <text class="label">兑换所需积分（会员花多少分换这张券）</text>
+          <input v-model.number="createForm.pointsCost" class="inp" type="number" placeholder="0 = 不进兑换商城（仅直接发放）" />
+          <text class="label label--sub">填 0 则按所选对象直接发放；填 &gt;0 则该券上架到会员的「积分兑换商城」，会员花对应积分兑换</text>
+
           <view class="pair">
             <view class="pair__i">
               <text class="label">有效期（天）</text>
@@ -1095,6 +1112,13 @@ async function onIssue() {
   font-size: 24rpx;
   color: #8a9aa3;
   font-weight: 600;
+}
+.label--sub {
+  margin: 10rpx 0 0;
+  font-size: 20rpx;
+  font-weight: 500;
+  color: #aab7bf;
+  line-height: 1.5;
 }
 .pair {
   display: flex;
