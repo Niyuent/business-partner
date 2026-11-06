@@ -479,6 +479,30 @@ export class MiniService {
     });
     if (!mains.length) return { alliances: [], total: 0 };
 
+    // 会员在每家商家「攒了多少分 / 还剩多少分」，一次聚合拿到，拼进商家卡片。
+    // 按发分商家（point_transactions.merchantId）归集，不看门店：顾客记住的是店招牌。
+    const pointRows = await this.prisma.$queryRaw<
+      Array<{ merchantId: number | bigint | null; remain: number | bigint | null; earned: number | bigint | null }>
+    >`
+      SELECT pt.merchantId AS merchantId,
+             SUM(CASE WHEN pt.remainingAmount > 0
+                       AND (pt.expireAt IS NULL OR pt.expireAt > NOW(3))
+                      THEN pt.remainingAmount ELSE 0 END) AS remain,
+             SUM(CASE WHEN pt.type = 'EARN' THEN pt.amount ELSE 0 END) AS earned
+      FROM point_transactions pt
+      WHERE pt.userId = ${user.userId}
+        AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
+      GROUP BY pt.merchantId`;
+    // $queryRaw 的 SUM 走的是 BIGINT，必须转 Number 才能和 merchantId 一起用
+    const pointsOf = new Map<number, { remain: number; earned: number }>();
+    for (const row of pointRows) {
+      if (row.merchantId == null) continue;
+      pointsOf.set(Number(row.merchantId), {
+        remain: Number(row.remain ?? 0),
+        earned: Number(row.earned ?? 0),
+      });
+    }
+
     const mainIds = mains.map((row) => row.id);
     const [subs, stores] = await Promise.all([
       this.prisma.merchant.findMany({
@@ -541,6 +565,7 @@ export class MiniService {
         (primary
           ? [primary.district, primary.address].filter(Boolean).join(' ')
           : [merchant.city, merchant.district, merchant.address].filter(Boolean).join(' ')) || '';
+      const mine = pointsOf.get(merchant.id);
       return {
         id: merchant.id,
         name: merchant.name,
@@ -550,6 +575,10 @@ export class MiniService {
         address,
         hours: primary?.businessHours || '',
         storeCount: shopList.length,
+        /** 我在这家店还剩多少可用积分 */
+        myPoints: mine?.remain ?? 0,
+        /** 我在这家店累计攒到多少积分（含已花掉/已过期，用来体现「常来」） */
+        myEarned: mine?.earned ?? 0,
       };
     };
 

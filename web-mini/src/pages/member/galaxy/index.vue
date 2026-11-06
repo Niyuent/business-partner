@@ -138,6 +138,18 @@ function consume() {
 function roleLabel(role: string) {
   return role === 'MAIN' ? '主体' : '联盟店';
 }
+
+/**
+ * 卡片右上角的积分标记。
+ * 攒过分就报可用余额；花光了报「已用完」，免得顾客以为分丢了；
+ * 从没在这家消费过就不显示，避免三家店都挂个 0 分显得吵。
+ */
+function pointsText(shop: AllianceMerchant) {
+  const left = shop.myPoints ?? 0;
+  if (left > 0) return `${left} 分`;
+  if ((shop.myEarned ?? 0) > 0) return '已用完';
+  return '';
+}
 </script>
 
 <template>
@@ -209,6 +221,9 @@ function roleLabel(role: string) {
               <view class="shop-top">
                 <text class="shop-name">{{ shop.name }}</text>
                 <text class="pm-pill pm-pill--muted">{{ roleLabel(shop.role) }}</text>
+                <view v-if="pointsText(shop)" class="shop-pts" :class="{ 'is-empty': !shop.myPoints }">
+                  <text class="shop-pts__v">{{ pointsText(shop) }}</text>
+                </view>
               </view>
               <view class="pm-row__d">{{ shop.address || shop.storeName || '地址待完善' }}</view>
               <view v-if="shop.hours" class="shop-hours">营业 {{ shop.hours }}</view>
@@ -237,6 +252,10 @@ function roleLabel(role: string) {
         营业 {{ pickMerchant?.hours || target?.hours }}
       </view>
       <view v-if="target" class="sheet__hint">本月消费额 {{ yuan(target.monthAmount || 0) }}</view>
+      <view v-if="pickMerchant?.myEarned" class="sheet__hint sheet__pts">
+        你在这里可用 <text class="sheet__pts-v">{{ pickMerchant.myPoints || 0 }}</text> 分
+        <text class="sheet__pts-sub">· 累计获得 {{ pickMerchant.myEarned }} 分</text>
+      </view>
       <button class="go" hover-class="press" @tap="consume">出示会员码</button>
     </slide-sheet>
   </view>
@@ -268,11 +287,27 @@ function roleLabel(role: string) {
 }
 .shop-ico--main { background: #e8fbf7; color: #00766a; }
 .shop-top { display: flex; align-items: center; gap: 12rpx; }
-.shop-name { font-size: 28rpx; font-weight: 600; color: #0e1f26; }
+.shop-name {
+  font-size: 28rpx; font-weight: 600; color: #0e1f26;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .shop-hours { margin-top: 6rpx; font-size: 20rpx; color: #a8b6bd; }
+
+/* 我在这家店攒的积分：金色标记，靠右贴在店名后 */
+.shop-pts {
+  margin-left: auto; flex-shrink: 0;
+  padding: 4rpx 16rpx; border-radius: 999rpx;
+  background: #fff5df; border: 1rpx solid #ffe3ae;
+}
+.shop-pts__v { font-size: 24rpx; font-weight: 800; color: #a86a0c; }
+.shop-pts.is-empty { background: #f2f5f6; border-color: #e8eef0; }
+.shop-pts.is-empty .shop-pts__v { color: #a8b6bd; font-weight: 600; }
 
 .sheet__title { font-size: 32rpx; font-weight: 800; color: #0e1f26; }
 .sheet__hint { margin-top: 14rpx; font-size: 24rpx; color: #6d818b; line-height: 1.6; }
+.sheet__pts { color: #7a6a52; }
+.sheet__pts-v { font-size: 30rpx; font-weight: 800; color: #a86a0c; margin: 0 4rpx; }
+.sheet__pts-sub { color: #a8b6bd; }
 .go {
   margin-top: 28rpx; height: 92rpx; line-height: 92rpx;
   border-radius: 999rpx;
