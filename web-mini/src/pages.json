@@ -68,6 +68,10 @@
         {
           "path": "settlement/detail",
           "style": { "navigationBarTitleText": "账单详情" }
+        },
+        {
+          "path": "clearing/index",
+          "style": { "navigationBarTitleText": "商家互结", "enablePullDownRefresh": true, "backgroundTextStyle": "dark" }
         }
       ]
     }

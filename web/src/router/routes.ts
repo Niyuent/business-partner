@@ -154,6 +154,12 @@ export const mainRoutes: RouteRecordRaw[] = [
     meta: { title: '对账账单详情', hidden: true, permission: 'settlement:view', stage: 'S4.2' },
   },
   {
+    path: '/main/merchant-clearing',
+    name: 'MainMerchantClearing',
+    component: () => import('@/views/main/merchant-clearing.vue'),
+    meta: { title: '商家互结', icon: 'Sort', permission: 'settlement:view', stage: '清分' },
+  },
+  {
     path: '/main/reports',
     redirect: '/main/reports/onboarding',
     meta: { title: '报表中心', icon: 'Histogram', permission: 'report:view' },

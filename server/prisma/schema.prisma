@@ -199,6 +199,18 @@ enum SettleStatus {
   SETTLED
 }
 
+/// 商家互结（清分）账单状态：生成后待打款 → 平台标记已结算
+enum MerchantClearingBillStatus {
+  UNSETTLED
+  SETTLED
+}
+
+/// 账期状态：全部账单结算完毕后关闭，关闭后不允许重算
+enum MerchantClearingPeriodStatus {
+  GENERATED
+  CLOSED
+}
+
 enum ReportType {
   PURCHASE
   REDEMPTION
@@ -936,6 +948,104 @@ model SettlementReport {
 
   @@index([merchantId, periodStart, periodEnd])
   @@map("settlement_reports")
+}
+
+// ---------------------------------------------------------------- 商家互结（清分）
+
+/// 商家互结账期（自然月）。
+/// 口径（产品确认）：
+///  - 只有「已核销」且来自积分兑换的券入账，按 redeemedAt 归月（左闭右开）；
+///  - 付款方 A = 兑换进入的商家（exchange_records.merchantId），
+///    收款方 B = 发券商家（coupon_templates.ownerMerchantId）；A === B 直接排除；
+///  - 金额取券面值（redemption_records.faceValue 快照）；
+///  - 同一商家对双向轧差，只出一条净额账单。
+/// 与 SettlementReport 的区别：后者是「平台 → 单个商家」的对账单，
+/// 本组表是「商家 → 商家」的清分，两套账互不干扰。
+model MerchantClearingPeriod {
+  id             Int                           @id @default(autoincrement()) @db.UnsignedInt
+  /// YYYY-MM，全局唯一
+  periodKey      String                        @unique @db.VarChar(7)
+  /// 左闭右开：periodStart <= redeemedAt < periodEnd
+  periodStart    DateTime
+  periodEnd      DateTime
+  billCount      Int                           @default(0)
+  itemCount      Int                           @default(0)
+  /// 本期所有净额账单合计（轧差后）
+  netTotal       Decimal                       @default(0) @db.Decimal(12, 2)
+  status         MerchantClearingPeriodStatus @default(GENERATED)
+  generatedBy    Int?                          @db.UnsignedInt
+  generatedAt    DateTime                      @default(now())
+  recalculatedAt DateTime?
+  createdAt      DateTime                      @default(now())
+  updatedAt      DateTime                      @updatedAt
+
+  bills MerchantClearingBill[]
+
+  @@map("merchant_clearing_periods")
+}
+
+/// 按「商家对」轧差后的净额账单：payerMerchantId 应补 receiverMerchantId。
+/// grossForward / grossReverse 保留双向原始金额，便于核对抵扣过程；
+/// 明细行仍按原始方向（A→B）保存，反向的即抵扣项。
+model MerchantClearingBill {
+  id                 Int                        @id @default(autoincrement()) @db.UnsignedInt
+  periodId           Int                        @db.UnsignedInt
+  payerMerchantId    Int                        @db.UnsignedInt
+  receiverMerchantId Int                        @db.UnsignedInt
+  /// 净额方向上的原始合计
+  grossForward       Decimal                    @default(0) @db.Decimal(12, 2)
+  /// 反方向原始合计（被抵扣掉的部分）
+  grossReverse       Decimal                    @default(0) @db.Decimal(12, 2)
+  netAmount          Decimal                    @default(0) @db.Decimal(12, 2)
+  forwardCount       Int                        @default(0)
+  reverseCount       Int                        @default(0)
+  status             MerchantClearingBillStatus @default(UNSETTLED)
+  settledAt          DateTime?
+  settledBy          Int?                       @db.UnsignedInt
+  settleRemark       String?                    @db.VarChar(255)
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
+
+  period MerchantClearingPeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  items  MerchantClearingItem[]
+
+  // MySQL 索引名上限 64 字符，显式指定短名，避免自动生成的长名建表失败
+  @@unique([periodId, payerMerchantId, receiverMerchantId], map: "mc_bills_period_payer_receiver_key")
+  @@index([payerMerchantId, status])
+  @@index([receiverMerchantId, status])
+  @@map("merchant_clearing_bills")
+}
+
+/// 清分明细：一条已核销券一行，是「这张券是哪家换的」的可追溯落点。
+/// 刻意不对 merchants 建外键：seed 会清空业务表，无外键的账本表不会被级联误伤，
+/// 商家名称在查询时按 id 批量补全即可。
+model MerchantClearingItem {
+  id                 Int      @id @default(autoincrement()) @db.UnsignedInt
+  billId             Int      @db.UnsignedInt
+  redemptionId       Int      @unique @db.UnsignedInt
+  exchangeRecordId   Int?     @db.UnsignedInt
+  couponInstanceId   Int      @db.UnsignedInt
+  templateId         Int      @db.UnsignedInt
+  /// A：兑换进入的商家（付款方）
+  payerMerchantId    Int      @db.UnsignedInt
+  /// B：发券商家（收款方）
+  receiverMerchantId Int      @db.UnsignedInt
+  /// C：实际核销商家，仅用于追溯，不参与资金方向
+  redeemMerchantId   Int?     @db.UnsignedInt
+  storeId            Int?     @db.UnsignedInt
+  userId             Int      @db.UnsignedInt
+  code               String?  @db.VarChar(32)
+  templateName       String?  @db.VarChar(128)
+  faceValue          Decimal  @default(0) @db.Decimal(12, 2)
+  pointsCost         Int      @default(0)
+  redeemedAt         DateTime
+  createdAt          DateTime @default(now())
+
+  bill MerchantClearingBill @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@index([billId])
+  @@index([redeemedAt])
+  @@map("merchant_clearing_items")
 }
 
 // ---------------------------------------------------------------- 通知 / 日志 / 变更申请

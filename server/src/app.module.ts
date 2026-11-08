@@ -19,6 +19,7 @@ import { PointModule } from './modules/point/point.module';
 import { OrderModule } from './modules/order/order.module';
 import { PurchaseModule } from './modules/purchase/purchase.module';
 import { SettlementModule } from './modules/settlement/settlement.module';
+import { ClearingModule } from './modules/clearing/clearing.module';
 import { SubscriptionModule } from './modules/subscription/subscription.module';
 import { ReportModule } from './modules/report/report.module';
 import { H5Module } from './modules/h5/h5.module';
@@ -64,6 +65,8 @@ import { MiniModule } from './modules/mini/mini.module';
     PurchaseModule,
     // S4.2：对账账单
     SettlementModule,
+    // 商家互结清分：按商家兑换 → 跨商家核销 → 月度轧差（独立于平台对账单）
+    ClearingModule,
     // 计费：附属档位（2/10 个联盟）与主体会员（38.8/109/209/418）
     SubscriptionModule,
     // S4.3：报表中心（六张报表 + CSV 导出）与工作台（stats / trend / todo）
