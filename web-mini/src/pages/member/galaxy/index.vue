@@ -34,8 +34,13 @@ let lastCoords: Coords | null = null;
 
 const totalShops = computed(() => shops.value.length);
 
-onLoad(() => {
-  loadAll();
+onLoad((query) => {
+  // 从某家商家的「去兑换」进来时带着 merchantId：直接打开那家店的兑换区，
+  // 绝不能先落到一个「总积分商城」或者让用户再从列表里找一次。
+  const directId = Number(query?.merchantId ?? 0);
+  if (directId > 0) openShopById(directId);
+  // 直达时跳过定位，避免弹层被 6 秒定位等待卡住；列表在后台补上。
+  loadAll(directId > 0);
 });
 onPullDownRefresh(() => {
   loadAll();
@@ -65,11 +70,11 @@ function locate(): Promise<Coords | null> {
   });
 }
 
-async function loadAll() {
+async function loadAll(skipLocate = false) {
   loading.value = true;
   errorText.value = '';
   try {
-    lastCoords = await locate();
+    lastCoords = skipLocate ? null : await locate();
     const data = await fetchNearbyShops(lastCoords?.longitude, lastCoords?.latitude);
     shops.value = data.list || [];
     located.value = !!data.located;
@@ -100,6 +105,36 @@ async function relocate() {
     await loadAll();
   } finally {
     uni.hideLoading();
+  }
+}
+
+/**
+ * 带 merchantId 直达：一次请求同时拿到这家店的名字、可用积分和专属券清单。
+ * 即使这家店不在「附近商家」列表里（没坐标 / 没加入联盟 / 已退出），也能准确落在同一家店。
+ */
+async function openShopById(merchantId: number) {
+  couponsLoading.value = true;
+  try {
+    const data = await fetchShopCoupons(merchantId);
+    const known = shops.value.find((shop) => shop.merchantId === merchantId);
+    picked.value = known ?? {
+      merchantId,
+      name: data.merchant?.name || '这家店',
+      address: data.merchant?.address || '',
+      hours: data.merchant?.hours || '',
+      storeId: null,
+      storeName: '',
+      distanceMeters: null,
+      distanceText: '',
+      availablePoints: data.availablePoints,
+      earnedPoints: 0,
+    };
+    view.value = data;
+    sheetOpen.value = true;
+  } catch (error) {
+    uni.showToast({ title: friendlyMessage(error, '这家店的兑换区没打开'), icon: 'none' });
+  } finally {
+    couponsLoading.value = false;
   }
 }
 

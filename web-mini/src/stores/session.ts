@@ -11,6 +11,23 @@ export const LOGIN_PAGE = '/pages/login/index';
 export const MEMBER_TABS = ['home', 'wallet', 'shops', 'profile'] as const;
 export const MERCHANT_TABS = ['workbench', 'ai', 'verify', 'profile'] as const;
 
+/**
+ * 老版本把底部菜单的 tabs 缓存在 mini_tabs 里：可能是 3 项（没有商城入口），
+ * 也可能还留着 'mall'。不纠正的话，用户更新到新包后「逛商家」入口会凭空消失，
+ * 看起来就像「积分商城没被换掉」。会员端一律收敛到 4 项固定菜单。
+ */
+export function normalizeMemberTabs(input: readonly string[]): string[] {
+  const mapped = input
+    .map((key) => (key === 'mall' || key === 'market' ? 'shops' : key))
+    .filter((key, index, arr) => arr.indexOf(key) === index)
+    .filter((key) => (MEMBER_TABS as readonly string[]).includes(key));
+  if (!mapped.includes('shops')) {
+    const at = mapped.indexOf('wallet');
+    mapped.splice(at >= 0 ? at + 1 : mapped.length, 0, 'shops');
+  }
+  return mapped.length ? mapped : [...MEMBER_TABS];
+}
+
 export function homeOf(role: MiniRole): string {
   return role === 'merchant' ? MERCHANT_HOME : MEMBER_HOME;
 }
@@ -35,7 +52,11 @@ export const useSessionStore = defineStore('session', {
       this.token = (uni.getStorageSync(TOKEN_KEY) as string) || '';
       this.role = readStoredRole();
       const tabs = uni.getStorageSync('mini_tabs');
-      this.tabs = Array.isArray(tabs) ? tabs.map(String) : [];
+      const stored = Array.isArray(tabs) ? tabs.map(String) : [];
+      this.tabs = this.role === 'member' ? normalizeMemberTabs(stored) : stored;
+      if (this.role === 'member' && this.tabs.join('|') !== stored.join('|')) {
+        uni.setStorageSync('mini_tabs', this.tabs);
+      }
       this.profileName = (uni.getStorageSync('mini_profile_name') as string) || '';
       this.avatar = (uni.getStorageSync('mini_avatar') as string) || '';
     },
@@ -45,9 +66,12 @@ export const useSessionStore = defineStore('session', {
     },
     applyBootstrap(payload: { role: MiniRole; tabs?: string[]; profile?: { name?: string; avatar?: string | null } }) {
       this.role = payload.role;
-      this.tabs = payload.tabs?.length
-        ? payload.tabs
-        : [...(payload.role === 'merchant' ? MERCHANT_TABS : MEMBER_TABS)];
+      this.tabs =
+        payload.role === 'merchant'
+          ? payload.tabs?.length
+            ? payload.tabs
+            : [...MERCHANT_TABS]
+          : normalizeMemberTabs(payload.tabs?.length ? payload.tabs : [...MEMBER_TABS]);
       this.profileName = payload.profile?.name || '';
       this.avatar = payload.profile?.avatar || '';
       uni.setStorageSync(ROLE_KEY, payload.role);

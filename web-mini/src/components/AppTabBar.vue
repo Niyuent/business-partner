@@ -29,13 +29,18 @@ const catalog: Record<string, { text: string; member: string; merchant: string }
 };
 
 const keys = computed(() => {
+  let list: string[] = [];
   if (tabs.value.length) {
     // 老版本 bootstrap / 本地缓存里还是 'mall'，统一收敛到新的「逛商家」
-    return tabs.value.map((k) => (k === 'notification' ? 'ai' : k === 'mall' ? 'shops' : k));
+    list = tabs.value.map((k) => (k === 'notification' ? 'ai' : k === 'mall' ? 'shops' : k));
+  } else if (role.value === 'merchant') list = [...MERCHANT_TABS];
+  else if (role.value === 'member') list = [...MEMBER_TABS];
+  // 老缓存可能压根没有商城/商家这一项，硬补上，避免「逛商家」入口消失
+  if (role.value !== 'merchant' && list.length && !list.includes('shops')) {
+    const at = list.indexOf('wallet');
+    list.splice(at >= 0 ? at + 1 : list.length, 0, 'shops');
   }
-  if (role.value === 'merchant') return [...MERCHANT_TABS];
-  if (role.value === 'member') return [...MEMBER_TABS];
-  return [];
+  return list;
 });
 
 const items = computed<TabItem[]>(() => {

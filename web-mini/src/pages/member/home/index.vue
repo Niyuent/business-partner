@@ -25,7 +25,9 @@ onLoad((query) => {
   // 老链接 / 老缓存里的「积分商城」一律改道去逛商家，避免留下空白面板
   if (desk.member === 'mall') desk.member = 'home';
   if (tab === 'mall' || tab === 'shops') {
-    uni.reLaunch({ url: '/pages/member/galaxy/index' });
+    const merchantId = Number(query?.merchantId ?? 0);
+    const qs = merchantId > 0 ? `?merchantId=${merchantId}` : '';
+    uni.reLaunch({ url: `/pages/member/galaxy/index${qs}` });
     return;
   }
   if (tab) desk.member = tab;

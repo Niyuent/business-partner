@@ -111,6 +111,11 @@ function more() {
   load(false);
 }
 
+/** 从某家店点「去兑换」：带着 merchantId 直达那家店自己的兑换区 */
+function goExchange(merchantId: number) {
+  uni.navigateTo({ url: `/pages/member/galaxy/index?merchantId=${merchantId}` });
+}
+
 onShow(() => {
   loadSummary();
   load(true);
@@ -133,7 +138,7 @@ onReachBottom(() => more());
         </view>
         <view class="pm-bignum hero-num">
           <text class="pm-bignum__v">{{ summary ? summary.available : '—' }}</text>
-          <text class="pm-bignum__u">可用积分</text>
+          <text class="pm-bignum__u">积分总览</text>
         </view>
         <view v-if="summary && summary.expiringSoon > 0" class="pm-hero__chip hero-chip">
           <view class="pm-hero__dot" />
@@ -144,13 +149,13 @@ onReachBottom(() => more());
 
     <view class="pm-body">
       <view class="pm-card hint">
-        主体积分可兑所有店的商品；附属积分只能兑主体商家的商品
+        上面是所有店的积分总览；兑换时按店单独算，在哪家攒的分就只能在那家店换券
       </view>
 
       <view v-if="buckets.length" class="pm-card pm-card--flush byshop">
         <view class="byshop__head">
           <text class="byshop__title">按店查看</text>
-          <text class="byshop__sub">在哪家消费就在哪家获得</text>
+          <text class="byshop__sub">点「去兑换」进这家店自己的兑换区</text>
         </view>
         <view v-for="b in buckets" :key="b.merchantId" class="shop">
           <view class="shop__main">
@@ -160,12 +165,15 @@ onReachBottom(() => more());
                 {{ b.kindName }}
               </text>
             </view>
-            <text class="shop__scope">{{ b.exchangeScope }}</text>
+            <text class="shop__scope">只在这家店的兑换区可用</text>
             <text v-if="b.expiringSoon > 0" class="shop__soon">{{ b.expiringSoon }} 分即将过期</text>
           </view>
           <view class="shop__right">
-            <text class="shop__num">{{ b.available }}</text>
-            <text class="shop__unit">分</text>
+            <view class="shop__points">
+              <text class="shop__num">{{ b.available }}</text>
+              <text class="shop__unit">分</text>
+            </view>
+            <text class="shop__go" hover-class="press" @tap.stop="goExchange(b.merchantId)">去兑换 ›</text>
           </view>
         </view>
       </view>
@@ -236,12 +244,21 @@ onReachBottom(() => more());
 }
 .shop__scope { display: block; margin-top: 8rpx; font-size: 21rpx; color: #8a9aa3; line-height: 1.4; }
 .shop__soon { display: block; margin-top: 6rpx; font-size: 20rpx; color: #c0342f; }
-.shop__right { display: flex; align-items: baseline; gap: 4rpx; flex-shrink: 0; }
+.shop__right {
+  display: flex; flex-direction: column; align-items: flex-end;
+  gap: 10rpx; flex-shrink: 0;
+}
+.shop__points { display: flex; align-items: baseline; gap: 4rpx; }
 .shop__num {
   font-size: 32rpx; font-weight: 800; color: #00766a;
   font-variant-numeric: tabular-nums;
 }
 .shop__unit { font-size: 20rpx; color: #8a9aa3; }
+.shop__go {
+  padding: 8rpx 18rpx; border-radius: 999rpx;
+  background: #e8fbf7; color: #00766a;
+  font-size: 21rpx; font-weight: 700; white-space: nowrap;
+}
 
 .rec {
   display: flex; align-items: center; gap: 20rpx;
