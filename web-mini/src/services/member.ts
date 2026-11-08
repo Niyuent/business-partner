@@ -93,6 +93,8 @@ export interface CouponCard {
   name: string;
   subtitle: string;
   faceValue: number;
+  /** 券所属联盟（卡包按联盟分组，避免拿着联盟A的券跑到联盟B的店） */
+  allianceId?: number;
   /** 券所属联盟名（后端补的，用于卡包显示「在哪家用」） */
   allianceName?: string | null;
   expireAt: string;
@@ -176,9 +178,15 @@ export function fetchExchangeOptions(params?: { allianceId?: number; merchantId?
   });
 }
 
-export function fetchMyCoupons(status: 'UNUSED' | 'USED' | 'EXPIRED', page: number, pageSize = 10) {
+export function fetchMyCoupons(
+  status: 'UNUSED' | 'USED' | 'EXPIRED',
+  page: number,
+  pageSize = 10,
+  allianceId?: number,
+) {
+  const aid = allianceId && allianceId > 0 ? `&allianceId=${allianceId}` : '';
   return request<PageResult<CouponCard>>({
-    url: `/h5/my/coupons?status=${status}&page=${page}&pageSize=${pageSize}`,
+    url: `/h5/my/coupons?status=${status}&page=${page}&pageSize=${pageSize}${aid}`,
   });
 }
 

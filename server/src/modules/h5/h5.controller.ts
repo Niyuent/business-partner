@@ -78,9 +78,16 @@ export class H5Controller {
     @Query('status') status?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @Query('allianceId') allianceId?: string,
   ) {
     const tab = status === 'USED' || status === 'EXPIRED' ? status : 'UNUSED';
-    return this.h5.myCoupons(user, tab, Number(page) || 1, Number(pageSize) || 10);
+    return this.h5.myCoupons(
+      user,
+      tab,
+      Number(page) || 1,
+      Number(pageSize) || 10,
+      allianceId ? Number(allianceId) : undefined,
+    );
   }
 
   @Post('points/exchange')
@@ -93,8 +100,8 @@ export class H5Controller {
   @ApiOperation({
     summary: '可兑换券列表（已上架 + 有库存 + 设了兑换积分；可按 allianceId 过滤）',
   })
-  templates(@Query('allianceId') allianceId?: string) {
-    return this.h5.templates(allianceId ? Number(allianceId) : undefined);
+  templates(@CurrentUser() user: UserJwtPayload, @Query('allianceId') allianceId?: string) {
+    return this.h5.templates(allianceId ? Number(allianceId) : undefined, user.userId);
   }
 
   @Get('exchange-records')

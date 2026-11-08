@@ -625,6 +625,7 @@ export class RedemptionService {
                 creatorMerchantId: true,
                 requireGreaterThanFace: true,
                 applicableScope: true,
+                allianceId: true,
                 stores: { select: { store: { select: { id: true, name: true } } } },
               },
             },
@@ -646,6 +647,7 @@ export class RedemptionService {
                 creatorMerchantId: true,
                 requireGreaterThanFace: true,
                 applicableScope: true,
+                allianceId: true,
                 stores: { select: { store: { select: { id: true, name: true } } } },
               },
             },
@@ -728,6 +730,32 @@ export class RedemptionService {
     // ④ 门店归属（403，身份问题）
     const store = ctx.store!;
     pass(`门店归属（${store.name}）`);
+
+    // ④b 券所属联盟：券只能在该联盟成员的门店核销。
+    // 桥店（同一商家同时属于多个联盟）天然可以在它所属的每个联盟核销对应券，
+    // 但「只属于联盟A」的门店不能核销联盟B的券，避免跨联盟结算。
+    const templateAllianceId = instance.template.allianceId;
+    if (templateAllianceId) {
+      const [alliance, membership] = await Promise.all([
+        this.prisma.alliance.findUnique({
+          where: { id: templateAllianceId },
+          select: { name: true },
+        }),
+        this.prisma.merchantAlliance.findFirst({
+          where: { merchantId: store.merchantId, allianceId: templateAllianceId },
+          select: { allianceId: true },
+        }),
+      ]);
+      const allianceName = alliance?.name ?? `联盟#${templateAllianceId}`;
+      if (!membership) {
+        return fail(
+          '券所属联盟',
+          ReasonCode.ALLIANCE_MISMATCH,
+          `券「${instance.template.name}」属于${allianceName}，当前门店「${store.name}」所在商家未加入该联盟，不能核销`,
+        );
+      }
+      pass(`券所属联盟（${allianceName}）`);
+    }
 
     // ⑤ 适用范围
     const scope = instance.template.applyScope;

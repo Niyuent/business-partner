@@ -147,6 +147,17 @@ export class QuickIssueDto {
   @Max(50)
   quantity?: number;
 
+  @ApiPropertyOptional({
+    description: '每人限兑张数（0 = 不限领；对积分兑换商城的券生效）',
+    example: 1,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  perUserLimit?: number;
+
   @ApiPropertyOptional({ description: '主体：是否发全体联盟商家' })
   @IsOptional()
   allMerchants?: boolean;

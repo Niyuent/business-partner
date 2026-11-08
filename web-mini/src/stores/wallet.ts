@@ -11,6 +11,8 @@ export type WalletRow = {
   expire: string;
   /** 原始到期时间：expire 已被格式化，临期计算必须用这个 */
   expireAt: string;
+  /** 所属联盟 id，卡包按联盟筛选 */
+  allianceId: number;
   /** 所属联盟/商家名，卡包里告诉用户「这张券在哪家用」 */
   allianceName: string;
 };
@@ -41,6 +43,7 @@ export function toWalletRow(row: CouponCard): WalletRow {
     face: row.faceValue,
     expire: dayText(row.expireAt),
     expireAt: row.expireAt,
+    allianceId: row.allianceId ?? 0,
     allianceName: row.allianceName || '',
   };
 }

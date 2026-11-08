@@ -52,7 +52,7 @@ export class QuickIssueService {
   private async resolveScopeAlliance(
     selfId: number,
     dto: QuickIssueDto,
-  ): Promise<{ allianceId: number; scopeMerchantIds: number[] }> {
+  ): Promise<{ allianceId: number; scopeMerchantIds: number[]; scopeStoreIds: number[] }> {
     const explicit = [...new Set(dto.targetMerchantIds ?? [])];
     const children = dto.allMerchants
       ? await this.prisma.merchant.findMany({
@@ -109,7 +109,29 @@ export class QuickIssueService {
     const scoped = dto.allMerchants
       ? candidates.filter((id) => alliancesOf.get(id)?.has(allianceId) ?? false)
       : explicit;
-    return { allianceId, scopeMerchantIds: scoped.length ? scoped : [selfId] };
+    const scopeMerchantIds = scoped.length ? scoped : [selfId];
+
+    // 适用商家 → 适用门店：商家选的「某家 / 多选 / 全体」同时决定券能在哪些门店核销。
+    // 主体商家代表整个联盟且常常没有自己的门店，选中它时把该联盟全部成员商家的门店纳入，
+    // 否则会造出「适用商家没门店 → 券一张都用不了」的死券。
+    const allianceMembers = await this.prisma.merchantAlliance.findMany({
+      where: { allianceId },
+      select: { merchantId: true, role: true },
+    });
+    const mainIds = new Set(
+      allianceMembers.filter((m) => m.role === 'MAIN').map((m) => m.merchantId),
+    );
+    const wholeAlliance = scopeMerchantIds.some((id) => mainIds.has(id));
+    const storeMerchantIds = wholeAlliance
+      ? allianceMembers.map((m) => m.merchantId)
+      : scopeMerchantIds;
+    const stores = await this.prisma.store.findMany({
+      where: { merchantId: { in: storeMerchantIds } },
+      select: { id: true },
+    });
+    const scopeStoreIds = [...new Set(stores.map((s) => s.id))];
+
+    return { allianceId, scopeMerchantIds, scopeStoreIds };
   }
 
   async quickIssue(dto: QuickIssueDto, user: JwtPayload, ip?: string, ua?: string) {
@@ -125,6 +147,7 @@ export class QuickIssueService {
     // 这里只做兜底（DTO 已校验），Floor 防止前端传小数。
     const pointsCost = Math.max(0, Math.floor(Number(dto.pointsCost ?? 0)));
     const exchangeEnabled = dto.exchangeEnabled ?? true;
+    const perUserLimit = Math.max(0, Math.floor(Number(dto.perUserLimit ?? 0)));
 
     if (benefitType === 'ITEM') {
       if (!itemName) {
@@ -190,7 +213,10 @@ export class QuickIssueService {
     const ownerMerchantId = self.id;
 
     // 券投放到哪个积分商城，由「适用商家」所在的联盟决定，不再退回父主体或兜底 1
-    const { allianceId, scopeMerchantIds } = await this.resolveScopeAlliance(self.id, dto);
+    const { allianceId, scopeMerchantIds, scopeStoreIds } = await this.resolveScopeAlliance(
+      self.id,
+      dto,
+    );
 
     // 停服闸门：盟主会员到期 → 联盟内停发券（与发分同一条规则）
     const alliance = await this.prisma.alliance.findUnique({
@@ -221,8 +247,8 @@ export class QuickIssueService {
           totalStock,
           validType: 'AFTER_RECEIVE_DAYS',
           validDays,
-          applyScope: 'ALL_STORES',
-          perUserLimit: 0,
+          applyScope: scopeStoreIds.length ? 'SPECIFIED_STORES' : 'ALL_STORES',
+          perUserLimit,
           requireGreaterThanFace: false,
           applicableScope: {
             claimLimitMode: 'UNLIMITED',
@@ -239,6 +265,14 @@ export class QuickIssueService {
           rules: benefitType === 'ITEM' ? `兑换物品：${itemName}` : null,
         },
       });
+
+      // 把「适用商家」展开的门店写进适用范围关系表，核销时才会真正限制门店
+      if (scopeStoreIds.length) {
+        await tx.couponTemplateStore.createMany({
+          data: scopeStoreIds.map((storeId) => ({ templateId: created.id, storeId })),
+          skipDuplicates: true,
+        });
+      }
 
       const batch = await tx.couponCodeBatch.create({
         data: {
@@ -288,7 +322,10 @@ export class QuickIssueService {
             thresholdAmount: threshold,
             pointsCost,
             exchangeEnabled,
+            perUserLimit,
             allianceId,
+            applyScope: scopeStoreIds.length ? 'SPECIFIED_STORES' : 'ALL_STORES',
+            scopeStoreIds,
             validDays,
             totalStock,
             ownerType,
@@ -360,6 +397,9 @@ export class QuickIssueService {
           thresholdAmount: Number(template.thresholdAmount),
           pointsCost: Number(template.pointsCost),
           exchangeEnabled: template.exchangeEnabled,
+          perUserLimit: Number(template.perUserLimit),
+          applyScope: template.applyScope,
+          scopeStoreIds,
           validDays,
           totalStock,
           status: template.status,
@@ -388,6 +428,9 @@ export class QuickIssueService {
       thresholdAmount: Number(template.thresholdAmount),
       pointsCost: Number(template.pointsCost),
       exchangeEnabled: template.exchangeEnabled,
+      perUserLimit: Number(template.perUserLimit),
+      applyScope: template.applyScope,
+      scopeStoreIds,
       validDays,
       totalStock,
       status: template.status,

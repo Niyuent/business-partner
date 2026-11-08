@@ -84,20 +84,22 @@ export class H5Service {
     return { list: all.slice(start, start + size), total: all.length, page: current, pageSize: size };
   }
 
-  /** 我的卡包。未使用只含未过期；已过期含状态过期和未使用但已过有效期。 */
-  async myCoupons(p: UserJwtPayload, status: string, page = 1, pageSize = 10) {
+  /** 我的卡包。未使用只含未过期；已过期含状态过期和未使用但已过有效期。可按联盟筛选。 */
+  async myCoupons(p: UserJwtPayload, status: string, page = 1, pageSize = 10, allianceId?: number) {
     const size = Math.min(Math.max(pageSize, 1), 20);
     const current = Math.max(page, 1);
     const now = new Date();
+    const allianceFilter = allianceId && allianceId > 0 ? { template: { allianceId } } : {};
     const where =
       status === 'USED'
-        ? { userId: p.userId, status: 'USED' as const }
+        ? { userId: p.userId, status: 'USED' as const, ...allianceFilter }
         : status === 'EXPIRED'
           ? {
               userId: p.userId,
               OR: [{ status: 'EXPIRED' as const }, { status: 'UNUSED' as const, expireAt: { lte: now } }],
+              ...allianceFilter,
             }
-          : { userId: p.userId, status: 'UNUSED' as const, expireAt: { gt: now } };
+          : { userId: p.userId, status: 'UNUSED' as const, expireAt: { gt: now }, ...allianceFilter };
     const [rows, total] = await Promise.all([
       this.prisma.couponInstance.findMany({
         where,
@@ -107,6 +109,7 @@ export class H5Service {
               name: true,
               faceValue: true,
               subtitle: true,
+              allianceId: true,
               alliance: { select: { name: true } },
             },
           },
@@ -125,7 +128,8 @@ export class H5Service {
         name: row.template?.name ?? '代金券',
         subtitle: row.template?.subtitle ?? '',
         faceValue: Number(row.template?.faceValue ?? 0),
-        /** 券所属联盟名：卡包里显示「在哪家用」，避免用户拿着券不知道去哪 */
+        /** 券所属联盟：卡包按联盟分组，避免用户拿着联盟A的券跑到联盟B的店 */
+        allianceId: row.template?.allianceId ?? 0,
         allianceName: row.template?.alliance?.name ?? '',
         expireAt: row.expireAt,
         usedAt: row.usedAt,
@@ -136,13 +140,31 @@ export class H5Service {
     };
   }
 
-  /** 可兑换券（已上架 + 设了兑换积分 + 有库存）；传 allianceId 时只返回该联盟 */
-  async templates(allianceId?: number) {
+  /**
+   * 可兑换券（已上架 + 设了兑换积分 + 有库存）。
+   * 传 allianceId 时只返回该联盟；C 端不传时收敛到「该会员已加入的联盟」，
+   * 避免一个公开接口把全部联盟的券一次性混出来（内部调用不传 userId 时不受限）。
+   */
+  async templates(allianceId?: number, userId?: number) {
+    let allowedAllianceIds: number[] | undefined;
+    if (!allianceId && userId) {
+      const accounts = await this.prisma.pointAccount.findMany({
+        where: { userId },
+        select: { allianceId: true },
+      });
+      allowedAllianceIds = [...new Set(accounts.map((a) => a.allianceId))];
+    }
     const rows = await this.prisma.couponTemplate.findMany({
       where: {
         status: 'PUBLISHED',
         pointsCost: { gt: 0 },
+        // 商家可以单独关掉兑换；兑换接口会拒绝，商城也必须同步下架，
+        // 否则用户看到「一键兑换」却总被 TEMPLATE_NOT_EXCHANGEABLE 打回
+        exchangeEnabled: true,
         ...(allianceId && allianceId > 0 ? { allianceId } : {}),
+        ...(!allianceId && userId
+          ? { allianceId: { in: allowedAllianceIds?.length ? allowedAllianceIds : [-1] } }
+          : {}),
       },
       orderBy: { id: 'asc' },
     });

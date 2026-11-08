@@ -67,6 +67,14 @@ const currentBalance = computed(() => {
 const currentAllianceName = computed(
   () => allianceTabs.value.find((a) => a.id === allianceId.value)?.name || '全部联盟',
 );
+/**
+ * 桥店积分：可兑额度里不属于本联盟账户、但由「同时加入本联盟的商家」发的那部分。
+ * 这些分按产品规则可以在本联盟花，但扣分记在发分时的联盟账户上，
+ * 所以必须与「本联盟账户余额」分开显示，用户才不会对不上账。
+ */
+const bridgePoints = computed(() =>
+  Math.max(0, currentBalance.value - (currentAccount.value?.balance ?? 0)),
+);
 /** 当前积分真正换得起的件数，比写「共 N 件」有用：一眼知道能换几个。 */
 const affordableCount = computed(() =>
   options.value
@@ -213,8 +221,34 @@ function goPoints() {
   uni.navigateTo({ url: '/pages/member/points/index' });
 }
 
+/**
+ * 兑换后一律以服务端为准重拉余额 / 可兑清单 / 券池。
+ * 桥店规则下扣分可能落在「发分时的那个联盟」账户，前端按当前联盟做减法必错，
+ * 而且库存、限领、已售罄状态也都只有服务端知道。
+ */
+async function refreshAfterExchange() {
+  const aid = allianceId.value || 1;
+  const seq = switchSeq;
+  const [account, opts] = await Promise.all([
+    fetchPointAccount().catch(() => null),
+    fetchExchangeOptions({ allianceId: aid }).catch(() => null),
+    mall.warm(true, aid).catch(() => undefined),
+  ]);
+  if (seq !== switchSeq) return;
+  if (account) {
+    accounts.value = account.accounts ?? [];
+    balance.value = account.summary?.totalBalance ?? account.summary?.available ?? account.account.balance;
+  }
+  options.value = opts;
+  if (props.active) hydrate();
+}
+
 function ask(item: PanelRow) {
   if (exchanging.value) return;
+  if (!userId.value) {
+    uni.showToast({ title: '正在同步会员信息，请稍后再试', icon: 'none' });
+    return;
+  }
   if (!item.affordable) {
     const title = item.limitReached
       ? '这张券你已经兑过了'
@@ -238,13 +272,7 @@ function ask(item: PanelRow) {
           templateId: item.id,
           requestId: `ex${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(0, 32),
         });
-        if (currentAccount.value) {
-          const acc = currentAccount.value;
-          if (typeof acc.spendable === 'number') acc.spendable = Math.max(0, acc.spendable - item.cost);
-          acc.available = Math.max(0, (acc.available ?? acc.balance) - item.cost);
-          acc.balance = Math.max(0, acc.balance - item.cost);
-        }
-        balance.value = Math.max(0, balance.value - item.cost);
+        await refreshAfterExchange();
         useWalletStore().warm('UNUSED', true).catch(() => undefined);
         afterBurst = () => {
           uni.showModal({
@@ -262,8 +290,20 @@ function ask(item: PanelRow) {
       } catch (error) {
         let text = friendlyMessage(error, '兑换没有完成');
         if (error instanceof HttpError) {
-          if (error.reasonCode === 'BALANCE_NOT_ENOUGH') text = '积分不够哦';
-          if (error.reasonCode === 'SUB_COUPON_REQUIRES_MAIN_POINTS') text = '需要主体消费获得的积分';
+          const tips: Record<string, string> = {
+            BALANCE_NOT_ENOUGH: '积分不够哦',
+            SUB_COUPON_REQUIRES_MAIN_POINTS: '需要主体消费获得的积分',
+            STOCK_EXHAUSTED: '这张券刚被兑完了',
+            PER_USER_LIMIT_EXCEEDED: '这张券已达到每人限领张数',
+            ALLIANCE_MISMATCH: '这张券不属于当前联盟，请切换联盟',
+            TEMPLATE_NOT_EXCHANGEABLE: '这张券已停止兑换',
+            TEMPLATE_NOT_AVAILABLE: '这张券已下架',
+          };
+          text = (error.reasonCode ? tips[error.reasonCode] : undefined) ?? text;
+          // 券池/限领状态变了，把旧列表刷掉，别让用户对着过期按钮反复点
+          if (error.reasonCode === 'STOCK_EXHAUSTED' || error.reasonCode === 'PER_USER_LIMIT_EXCEEDED') {
+            refreshAfterExchange().catch(() => undefined);
+          }
         }
         uni.showToast({ title: text, icon: 'none' });
       } finally {
@@ -307,10 +347,13 @@ watch(
         </view>
         <view class="pm-bignum hero-num">
           <text class="pm-bignum__v">{{ currentBalance }}</text>
-          <text class="pm-bignum__u">可用积分</text>
+          <text class="pm-bignum__u">可兑积分</text>
         </view>
         <text class="pm-hero__cap hero-cap">
-          {{ currentAllianceName }} · 现在能换 {{ affordableCount }} 件
+          {{ currentAllianceName }} · 本联盟账户 {{ currentAccount?.balance ?? 0 }} 分 · 能换 {{ affordableCount }} 件
+        </text>
+        <text v-if="bridgePoints > 0" class="pm-hero__cap hero-cap">
+          含同时加入本联盟的商家所发 {{ bridgePoints }} 分（兑换时从原联盟账户扣减）
         </text>
         <text v-if="options" class="pm-hero__cap hero-cap">
           主体积分 {{ options.pool.mainPoints }} · 附属积分 {{ options.pool.subPoints }}

@@ -39,6 +39,8 @@ export function quickIssueCoupon(body: {
   pointsCost?: number;
   /** 是否上架积分兑换商城；不传由后端推断（有积分价自动上架） */
   exchangeEnabled?: boolean;
+  /** 每人限兑张数，0 = 不限领 */
+  perUserLimit?: number;
   validDays: number;
   totalStock: number;
   /** 投放联盟：桥店可选，不传由后端按适用商家推导 */
@@ -61,6 +63,10 @@ export function quickIssueCoupon(body: {
     thresholdAmount: number;
     pointsCost?: number;
     exchangeEnabled?: boolean;
+    perUserLimit?: number;
+    /** 适用范围：SPECIFIED_STORES 表示已按所选商家限定核销门店 */
+    applyScope?: string;
+    scopeStoreIds?: number[];
     validDays: number;
     totalStock: number;
     status: string;

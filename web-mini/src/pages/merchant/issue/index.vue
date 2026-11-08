@@ -44,6 +44,10 @@ const createForm = ref({
   thresholdAmount: 0,
   /** 积分兑换所需积分；>0 时该券进入积分兑换商城，会员花 N 积分兑换 */
   pointsCost: 0,
+  /** 是否上架积分兑换商城（仅 pointsCost>0 有意义） */
+  exchangeEnabled: true,
+  /** 每人限兑张数，0 = 不限领 */
+  perUserLimit: 0,
   validDays: 7,
   totalStock: 100,
 });
@@ -95,15 +99,18 @@ const createPreview = computed(() => {
   const days = Number(f.validDays) || 7;
   const stock = Number(f.totalStock) || 0;
   const cost = Math.max(0, Math.floor(Number(f.pointsCost) || 0));
-  const costText = cost > 0 ? ` · 会员花 ${cost} 积分兑换` : '';
+  const costText =
+    cost > 0 && f.exchangeEnabled ? ` · 会员花 ${cost} 积分兑换` : '';
+  const limitText =
+    cost > 0 && Number(f.perUserLimit) > 0 ? ` · 每人限 ${Math.floor(Number(f.perUserLimit))} 张` : '';
   if (f.benefitType === 'ITEM') {
     const item = f.itemName.trim() || '（请填写物品）';
-    return `本次将发放 ${stock} 张「${item}」兑换券（有效期${days}天）${costText}`;
+    return `本次将发放 ${stock} 张「${item}」兑换券（有效期${days}天）${costText}${limitText}`;
   }
   const face = Number(f.faceValue) || 0;
   const thr = Number(f.thresholdAmount) || 0;
   const thrText = thr > 0 ? `满${thr}减${face}` : `${face}元无门槛`;
-  return `本次将发放 ${stock} 张 ${thrText}券（有效期${days}天）${costText}`;
+  return `本次将发放 ${stock} 张 ${thrText}券（有效期${days}天）${costText}${limitText}`;
 });
 
 const canSubmit = computed(() => {
@@ -188,6 +195,8 @@ function openCreateDrawer() {
     faceValue: 15,
     thresholdAmount: 0,
     pointsCost: 0,
+    exchangeEnabled: true,
+    perUserLimit: 0,
     validDays: 7,
     totalStock: 100,
   };
@@ -220,6 +229,11 @@ async function onQuickCreate() {
   const cost = Math.max(0, Math.floor(Number(f.pointsCost) || 0));
   if (cost > 1000000) {
     uni.showToast({ title: '兑换积分不能超过 100 万', icon: 'none' });
+    return;
+  }
+  const perUserLimit = Math.max(0, Math.floor(Number(f.perUserLimit) || 0));
+  if (perUserLimit > 999) {
+    uni.showToast({ title: '每人限领不能超过 999 张', icon: 'none' });
     return;
   }
 
@@ -266,6 +280,8 @@ async function onQuickCreate() {
       quantity: Math.min(50, Math.max(1, Number(quantity.value) || 1)),
       // 积分兑换价：>0 时该券进入积分兑换商城，会员花 N 积分兑换（后端据此自动上架）
       pointsCost: cost,
+      exchangeEnabled: f.exchangeEnabled,
+      perUserLimit,
       ...scope,
     };
     if (f.benefitType === 'ITEM') {
@@ -297,7 +313,11 @@ async function onQuickCreate() {
     createOpen.value = false;
     uni.showToast({ title: res.issued ? '生成并发放成功' : '券已生成', icon: 'success' });
     const where = res.allianceId ? `，已投放到联盟 #${res.allianceId} 积分商城` : '';
-    resultText.value = res.message + where + (res.issueError ? `（${res.issueError}）` : '');
+    const scopeTip =
+      res.applyScope === 'SPECIFIED_STORES'
+        ? `，限 ${res.scopeStoreIds?.length ?? 0} 家适用门店核销`
+        : '';
+    resultText.value = res.message + where + scopeTip + (res.issueError ? `（${res.issueError}）` : '');
     issued.value = [];
     await load();
     if (res.templateId) templateId.value = res.templateId;
@@ -699,6 +719,25 @@ async function onIssue() {
           <text class="label">兑换所需积分（会员花多少分换这张券）</text>
           <input v-model.number="createForm.pointsCost" class="inp" type="number" placeholder="0 = 不进兑换商城（仅直接发放）" />
           <text class="label label--sub">填 0 则按所选对象直接发放；填 &gt;0 则该券上架到会员的「积分兑换商城」，会员花对应积分兑换</text>
+
+          <template v-if="createForm.pointsCost > 0">
+            <text class="label">积分兑换商城</text>
+            <view class="pm-seg">
+              <view
+                class="pm-seg__i"
+                :class="{ 'is-on': createForm.exchangeEnabled }"
+                @tap="createForm.exchangeEnabled = true"
+              >上架</view>
+              <view
+                class="pm-seg__i"
+                :class="{ 'is-on': !createForm.exchangeEnabled }"
+                @tap="createForm.exchangeEnabled = false"
+              >不上架</view>
+            </view>
+            <text class="label">每人限兑张数（0 = 不限领）</text>
+            <input v-model.number="createForm.perUserLimit" class="inp" type="number" placeholder="0 = 不限领" />
+          </template>
+          <text class="label label--sub">上方「适用商家」同时决定这张券能在哪些门店核销；选「全体」只覆盖本联盟内的商家</text>
 
           <view class="pair">
             <view class="pair__i">
