@@ -94,6 +94,18 @@ export class QuickIssueDto {
   totalStock!: number;
 
   @ApiPropertyOptional({
+    description:
+      '投放联盟 id：券进入该联盟的积分商城。桥店（同时属于多个联盟）用它消歧；' +
+      '不传时由「适用商家」共同所属的联盟推导。必须是适用商家所在的联盟',
+    example: 1,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  allianceId?: number;
+
+  @ApiPropertyOptional({
     description: '发放商家范围（主体可选多家；附属只能本店）',
     type: [Number],
     example: [1, 2],

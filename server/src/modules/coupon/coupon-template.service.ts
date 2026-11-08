@@ -384,13 +384,18 @@ export class CouponTemplateService {
         : undefined,
     });
 
-    // 多联盟过渡：券挂到盟主（main）所在的首个 MAIN 联盟；没有则挂星链商盟 id=1
-    const membership = await this.prisma.merchantAlliance.findFirst({
-      where: { merchantId: main.id, role: 'MAIN' },
+    // 券归属联盟由「券归属商家」所在的联盟决定，而不是按盟主 main 的层级硬套。
+    // 旧实现会把其它联盟（含联盟 2 的盟主）建的券全挂到联盟 1，导致那些商城为空。
+    // 桥店同属多联盟时，优先其作为盟主的联盟。
+    const ownerMemberships = await this.prisma.merchantAlliance.findMany({
+      where: { merchantId: owner.id },
+      select: { allianceId: true, role: true },
       orderBy: { allianceId: 'asc' },
-      select: { allianceId: true },
     });
-    const allianceId = membership?.allianceId ?? 1;
+    const allianceId =
+      ownerMemberships.find((m) => m.role === 'MAIN')?.allianceId ??
+      ownerMemberships[0]?.allianceId ??
+      1;
 
     const data: Prisma.CouponTemplateCreateInput = {
       alliance: { connect: { id: allianceId } },

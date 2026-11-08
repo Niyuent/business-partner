@@ -36,6 +36,82 @@ export class QuickIssueService {
     private readonly subs: SubscriptionService,
   ) {}
 
+  /**
+   * 券归属联盟 = 「适用商家」共同所属的联盟。
+   *
+   * 旧实现按 merchant.type（组织层级：主体/附属）找 creator 的 MAIN 联盟并兜底 1，
+   * 会把「联盟 2 的盟主」发的券也塞进联盟 1——它在 merchants.type 里是 SUB（父主体是商家 1），
+   * 但在 merchant_alliances 里对联盟 2 的 role 是 MAIN。两个维度不能混用，
+   * 结果就是除联盟 1 外所有积分商城都是空的。
+   *
+   * 规则：
+   *  - 适用商家 = targetMerchantIds；allMerchants 展开为「本店 + 附属」；缺省就是发券商家自己
+   *  - 一次发券只投放一个联盟；桥店（同属多联盟）优先投到自己作为盟主的那个联盟
+   *  - allMerchants 只覆盖该联盟内的商家（全体 = 本联盟全体，不跨联盟）
+   */
+  private async resolveScopeAlliance(
+    selfId: number,
+    dto: QuickIssueDto,
+  ): Promise<{ allianceId: number; scopeMerchantIds: number[] }> {
+    const explicit = [...new Set(dto.targetMerchantIds ?? [])];
+    const children = dto.allMerchants
+      ? await this.prisma.merchant.findMany({
+          where: { parentId: selfId, status: MerchantStatus.APPROVED },
+          select: { id: true },
+        })
+      : [];
+    const candidates = dto.allMerchants
+      ? [selfId, ...children.map((c) => c.id)]
+      : explicit.length
+        ? explicit
+        : [selfId];
+
+    const memberships = await this.prisma.merchantAlliance.findMany({
+      where: { merchantId: { in: candidates } },
+      select: { merchantId: true, allianceId: true, role: true },
+    });
+    const alliancesOf = new Map<number, Set<number>>();
+    const mainOfSelf = new Set<number>();
+    for (const m of memberships) {
+      const set = alliancesOf.get(m.merchantId) ?? new Set<number>();
+      set.add(m.allianceId);
+      alliancesOf.set(m.merchantId, set);
+      if (m.merchantId === selfId && m.role === 'MAIN') mainOfSelf.add(m.allianceId);
+    }
+
+    // 取所有适用商家共同所属的联盟；没有联盟关系的历史商家不参与收窄
+    const known = candidates
+      .map((id) => alliancesOf.get(id))
+      .filter((s): s is Set<number> => !!s && s.size > 0);
+    let common = known.length
+      ? known.reduce((acc, s) => new Set([...acc].filter((id) => s.has(id))), new Set(known[0]))
+      : new Set<number>(memberships.map((m) => m.allianceId));
+
+    if (dto.allianceId) {
+      if (!common.has(dto.allianceId)) {
+        throw BizException.badRequest(
+          ReasonCode.FORBIDDEN_SCOPE,
+          `投放联盟 #${dto.allianceId} 与所选适用商家不属于同一联盟`,
+        );
+      }
+      common = new Set([dto.allianceId]);
+    }
+    if (!common.size) {
+      throw BizException.badRequest(
+        ReasonCode.FORBIDDEN_SCOPE,
+        '所选商家分属不同联盟，请分开发券（一次发券只投放一个联盟）',
+      );
+    }
+
+    const sorted = [...common].sort((a, b) => a - b);
+    const allianceId = sorted.find((id) => mainOfSelf.has(id)) ?? sorted[0];
+
+    const scoped = dto.allMerchants
+      ? candidates.filter((id) => alliancesOf.get(id)?.has(allianceId) ?? false)
+      : explicit;
+    return { allianceId, scopeMerchantIds: scoped.length ? scoped : [selfId] };
+  }
+
   async quickIssue(dto: QuickIssueDto, user: JwtPayload, ip?: string, ua?: string) {
     if (!user.merchantId) {
       throw BizException.forbidden(ReasonCode.SCOPE_NOT_READY, '当前账号未绑定商家，无法发券');
@@ -113,21 +189,8 @@ export class QuickIssueService {
     const ownerType = isMain ? CouponOwnerType.MAIN_COUPON : CouponOwnerType.SUB_COUPON;
     const ownerMerchantId = self.id;
 
-    const membership = await this.prisma.merchantAlliance.findFirst({
-      where: { merchantId: creatorMerchantId, role: 'MAIN' },
-      orderBy: { allianceId: 'asc' },
-      select: { allianceId: true },
-    });
-    const allianceId =
-      membership?.allianceId ??
-      (
-        await this.prisma.merchantAlliance.findFirst({
-          where: { merchantId: self.id },
-          orderBy: { allianceId: 'asc' },
-          select: { allianceId: true },
-        })
-      )?.allianceId ??
-      1;
+    // 券投放到哪个积分商城，由「适用商家」所在的联盟决定，不再退回父主体或兜底 1
+    const { allianceId, scopeMerchantIds } = await this.resolveScopeAlliance(self.id, dto);
 
     // 停服闸门：盟主会员到期 → 联盟内停发券（与发分同一条规则）
     const alliance = await this.prisma.alliance.findUnique({
@@ -225,6 +288,7 @@ export class QuickIssueService {
             thresholdAmount: threshold,
             pointsCost,
             exchangeEnabled,
+            allianceId,
             validDays,
             totalStock,
             ownerType,
@@ -258,12 +322,16 @@ export class QuickIssueService {
             audience,
             userId: dto.userId,
             phone: dto.phone,
-            targetMerchantIds: dto.targetMerchantIds?.length
-              ? dto.targetMerchantIds
-              : hasMerchantScope
-                ? undefined
-                : [self.id],
-            allMerchants: dto.allMerchants,
+            // allMerchants 已收敛成「本联盟内的商家 id」，传具体范围避免发放端
+            // 再按 parentId 展开到别的联盟
+            targetMerchantIds: scopeMerchantIds.length
+              ? scopeMerchantIds
+              : dto.targetMerchantIds?.length
+                ? dto.targetMerchantIds
+                : hasMerchantScope
+                  ? undefined
+                  : [self.id],
+            allMerchants: dto.allMerchants && !scopeMerchantIds.length,
             merchantId: isMain && dto.targetMerchantIds?.[0] ? dto.targetMerchantIds[0] : undefined,
             remark: '小程序快速建券并发放',
           },
@@ -284,6 +352,7 @@ export class QuickIssueService {
             : `${faceValue} 元${threshold > 0 ? `满${threshold}` : '无门槛'}券`;
         return {
           templateId: template.id,
+          allianceId: template.allianceId,
           name: template.name,
           benefitType,
           itemName: benefitType === 'ITEM' ? itemName : null,
@@ -311,6 +380,7 @@ export class QuickIssueService {
 
     return {
       templateId: template.id,
+      allianceId: template.allianceId,
       name: template.name,
       benefitType,
       itemName: benefitType === 'ITEM' ? itemName : null,

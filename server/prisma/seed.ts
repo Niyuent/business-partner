@@ -704,7 +704,9 @@ async function main() {
   const t4 = await prisma.couponTemplate.create({
     data: {
       id: ID.TEMPLATE_SUB_4,
-      allianceId: ID.ALLIANCE_XINGLIAN,
+      // 券归属＝适用商家所在联盟：sub1 是城南商圈(联盟2)的盟主，
+      // 这张券进联盟 2 的积分商城，不能和主体券一起挂在联盟 1。
+      allianceId: ID.ALLIANCE_CHENGNAN,
       creatorMerchantId: main.id, // H1：创建者始终为主体
       ownerMerchantId: sub1.id,
       ownerType: CouponOwnerType.SUB_COUPON,

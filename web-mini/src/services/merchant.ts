@@ -41,6 +41,8 @@ export function quickIssueCoupon(body: {
   exchangeEnabled?: boolean;
   validDays: number;
   totalStock: number;
+  /** 投放联盟：桥店可选，不传由后端按适用商家推导 */
+  allianceId?: number;
   targetMerchantIds?: number[];
   audience?: 'USER' | 'MERCHANT_VISITORS';
   userId?: number;
@@ -50,6 +52,8 @@ export function quickIssueCoupon(body: {
 }) {
   return request<{
     templateId: number;
+    /** 券实际投放到的联盟商城 */
+    allianceId?: number;
     name: string;
     benefitType?: 'VOUCHER' | 'ITEM';
     itemName?: string | null;

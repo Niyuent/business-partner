@@ -16,6 +16,7 @@ import { HttpError } from '@/utils/request';
 import { rememberMember } from '@/utils/share';
 import { useDeskStore } from '@/stores/desk';
 import { grantSubscribe } from '@/utils/subscribe';
+import { fetchMemberAlliances } from '@/services/galaxy';
 import SuccessBurst from '@/components/SuccessBurst.vue';
 
 const props = defineProps<{ active?: boolean }>();
@@ -41,22 +42,30 @@ const userId = ref(0);
 const balance = ref(0);
 const accounts = ref<AlliancePointAccount[]>([]);
 const allianceId = ref(0);
+/** 全部联盟（含没有积分账户的），用于商城切换：每个联盟都有自己的券池 */
+const allianceTabs = ref<{ id: number; name: string }[]>([]);
 const exchanging = ref(false);
 const burst = ref(false);
 /** 可兑清单：哪几家店发的分能兑哪张券（后端权威口径） */
 const options = ref<ExchangeOptions | null>(null);
 let afterBurst: (() => void) | null = null;
+/** 用户手动选过的联盟：面板重新激活时不再被默认联盟覆盖 */
+let pickedAllianceId = 0;
+/** 切换序号：只应用最后一次切换的结果，避免旧联盟响应覆盖新联盟 */
+let switchSeq = 0;
 
-const showSkeleton = computed(() => loading.value && !list.value.length && !mall.ready);
-const currentAccount = computed(
-  () => accounts.value.find((a) => a.allianceId === allianceId.value) || accounts.value[0],
+const showSkeleton = computed(() => loading.value && !list.value.length);
+/** 严格按当前联盟取账户：没有积分账户的联盟就是 0 分，不能回退到别的联盟 */
+const currentAccount = computed(() =>
+  accounts.value.find((a) => a.allianceId === allianceId.value),
 );
-const currentBalance = computed(
-  () =>
-    currentAccount.value?.spendable ??
-    currentAccount.value?.available ??
-    currentAccount.value?.balance ??
-    balance.value,
+const currentBalance = computed(() => {
+  const acc = currentAccount.value;
+  if (!acc) return 0;
+  return acc.spendable ?? acc.available ?? acc.balance ?? 0;
+});
+const currentAllianceName = computed(
+  () => allianceTabs.value.find((a) => a.id === allianceId.value)?.name || '全部联盟',
 );
 /** 当前积分真正换得起的件数，比写「共 N 件」有用：一眼知道能换几个。 */
 const affordableCount = computed(() =>
@@ -76,6 +85,12 @@ function btnText(item: PanelRow) {
 }
 
 function hydrate() {
+  // 缓存属于别的联盟时绝不渲染，否则切换后会出现「两个联盟商品一样」
+  if (mall.ready && mall.allianceId && mall.allianceId !== allianceId.value) {
+    list.value = [];
+    total.value = 0;
+    return false;
+  }
   const optMap = new Map((options.value?.items ?? []).map((i) => [i.templateId, i]));
   list.value = mall.rows.map((row) => {
     const opt = optMap.get(row.id);
@@ -90,17 +105,20 @@ function hydrate() {
   });
   total.value = mall.total;
   page.value = mall.page;
-  if (mall.allianceId) allianceId.value = mall.allianceId;
   return mall.ready;
 }
 
 function pickDefaultAlliance(acc: Awaited<ReturnType<typeof fetchPointAccount>>) {
   const listAcc = acc.accounts?.length ? acc.accounts : [];
   accounts.value = listAcc;
+  // 用户手动切过的联盟优先，面板重新激活时保持住
+  if (pickedAllianceId && allianceTabs.value.some((a) => a.id === pickedAllianceId)) {
+    return pickedAllianceId;
+  }
   const last = acc.lastEarnAllianceId;
   if (last && listAcc.some((a) => a.allianceId === last)) return last;
   const withBal = listAcc.find((a) => (a.spendable ?? a.available ?? a.balance) > 0);
-  return withBal?.allianceId || listAcc[0]?.allianceId || 1;
+  return withBal?.allianceId || listAcc[0]?.allianceId || allianceTabs.value[0]?.id || 1;
 }
 
 async function load(reset: boolean, force = false) {
@@ -114,10 +132,16 @@ async function load(reset: boolean, force = false) {
   }
   try {
     if (reset) {
-      const [me, account] = await Promise.all([
+      const seq = switchSeq;
+      const [me, account, alliances] = await Promise.all([
         fetchMe().catch(() => null),
         fetchPointAccount().catch(() => null),
+        fetchMemberAlliances().catch(() => null),
       ]);
+      // 列出全部联盟：没有积分账户的联盟也要能进商城浏览
+      if (alliances?.alliances?.length) {
+        allianceTabs.value = alliances.alliances.map((a) => ({ id: a.id, name: a.name }));
+      }
       if (me) {
         userId.value = me.id;
         rememberMember(me.id);
@@ -126,11 +150,14 @@ async function load(reset: boolean, force = false) {
         balance.value = account.summary?.totalBalance ?? account.summary?.available ?? account.account.balance;
         allianceId.value = pickDefaultAlliance(account);
       }
+      const aid = allianceId.value || allianceTabs.value[0]?.id || 1;
       // 可兑清单与商品列表并行拉：清单失败不影响页面，只是退回「余额够就亮」
       const [opts] = await Promise.all([
-        fetchExchangeOptions({ allianceId: allianceId.value || 1 }).catch(() => null),
-        mall.warm(force, allianceId.value || 1),
+        fetchExchangeOptions({ allianceId: aid }).catch(() => null),
+        mall.warm(force, aid),
       ]);
+      // 期间用户切了联盟，这次结果已过期，别把旧联盟内容盖回来
+      if (seq !== switchSeq) return;
       options.value = opts;
       if (!props.active) return;
       hydrate();
@@ -150,8 +177,15 @@ async function load(reset: boolean, force = false) {
 }
 
 async function switchAlliance(id: number) {
-  if (id === allianceId.value || loading.value) return;
+  if (id === allianceId.value) return;
+  const seq = ++switchSeq;
+  pickedAllianceId = id;
   allianceId.value = id;
+  // 立刻清空旧联盟商品，避免请求期间看起来「两个联盟商品一样」
+  list.value = [];
+  total.value = 0;
+  page.value = 1;
+  options.value = null;
   loading.value = true;
   errorText.value = '';
   try {
@@ -159,13 +193,14 @@ async function switchAlliance(id: number) {
       fetchExchangeOptions({ allianceId: id }).catch(() => null),
       mall.warm(true, id),
     ]);
+    if (seq !== switchSeq) return;
     options.value = opts;
     if (!props.active) return;
     hydrate();
   } catch (error) {
-    errorText.value = friendlyMessage(error, '券列表没有加载出来');
+    if (seq === switchSeq) errorText.value = friendlyMessage(error, '券列表没有加载出来');
   } finally {
-    loading.value = false;
+    if (seq === switchSeq) loading.value = false;
   }
 }
 
@@ -275,7 +310,7 @@ watch(
           <text class="pm-bignum__u">可用积分</text>
         </view>
         <text class="pm-hero__cap hero-cap">
-          {{ currentAccount?.allianceName || '全部联盟' }} · 现在能换 {{ affordableCount }} 件
+          {{ currentAllianceName }} · 现在能换 {{ affordableCount }} 件
         </text>
         <text v-if="options" class="pm-hero__cap hero-cap">
           主体积分 {{ options.pool.mainPoints }} · 附属积分 {{ options.pool.subPoints }}
@@ -284,15 +319,15 @@ watch(
     </view>
 
     <view class="pm-body">
-      <scroll-view v-if="accounts.length > 1" scroll-x class="chips" :show-scrollbar="false">
-        <view
-          v-for="item in accounts"
-          :key="item.allianceId"
-          class="chip"
-          :class="{ on: item.allianceId === allianceId }"
-          @tap="switchAlliance(item.allianceId)"
-        >{{ item.allianceName }}</view>
-      </scroll-view>
+    <scroll-view v-if="allianceTabs.length > 1" scroll-x class="chips" :show-scrollbar="false">
+      <view
+        v-for="item in allianceTabs"
+        :key="item.id"
+        class="chip"
+        :class="{ on: item.id === allianceId }"
+        @tap="switchAlliance(item.id)"
+      >{{ item.name }}</view>
+    </scroll-view>
 
       <view v-if="showSkeleton" class="goods">
         <view v-for="i in 4" :key="i" class="pm-skel skel-good" />
@@ -301,8 +336,8 @@ watch(
         <text class="fail__t">{{ errorText }}</text>
       </view>
       <view v-else-if="!list.length" class="pm-card pm-empty">
-        <view class="pm-empty__t">暂时没有可兑换的券</view>
-        <view class="pm-empty__d">切换联盟看看，或等上架新券</view>
+        <view class="pm-empty__t">{{ currentAllianceName }}暂无可兑换的券</view>
+        <view class="pm-empty__d">每个联盟的商城各自独立，可切换上方联盟查看</view>
       </view>
       <template v-else>
         <view class="goods">

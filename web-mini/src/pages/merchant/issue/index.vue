@@ -66,7 +66,7 @@ const merchants = computed(() => options.value?.merchants || []);
 const current = computed(() => templates.value.find((t) => t.id === templateId.value) || null);
 
 const selectedLabel = computed(() => {
-  if (scopeMode.value === 'all') return `全体联盟（${merchants.value.length} 家）`;
+  if (scopeMode.value === 'all') return `本联盟全体（${merchants.value.length} 家）`;
   if (!selectedIds.value.length) return '请选择商家';
   const names = merchants.value
     .filter((m) => selectedIds.value.includes(m.id))
@@ -296,7 +296,8 @@ async function onQuickCreate() {
     const res = await quickIssueCoupon(payload);
     createOpen.value = false;
     uni.showToast({ title: res.issued ? '生成并发放成功' : '券已生成', icon: 'success' });
-    resultText.value = res.message + (res.issueError ? `（${res.issueError}）` : '');
+    const where = res.allianceId ? `，已投放到联盟 #${res.allianceId} 积分商城` : '';
+    resultText.value = res.message + where + (res.issueError ? `（${res.issueError}）` : '');
     issued.value = [];
     await load();
     if (res.templateId) templateId.value = res.templateId;
@@ -515,6 +516,10 @@ async function onIssue() {
             </view>
           </view>
         </view>
+        <view class="note note--alliance">
+          投放联盟按所选商家自动归属：每个联盟的积分商城各自独立，一次发券只进入一个联盟商城；
+          「全体」指本联盟内全体商家，不跨联盟。
+        </view>
 
         <!-- 发放对象 -->
         <view class="pm-section">
@@ -578,7 +583,7 @@ async function onIssue() {
         <text class="foot">
           {{
             isMain
-              ? '支持选某家 / 多家 / 全体联盟商家发放，立即生效'
+              ? '支持选某家 / 多家 / 本联盟全体商家发放，券进入对应联盟的积分商城'
               : canQuickCreate
                 ? '可发放授权主体券，或快速新建本店附属券'
                 : '附属商家仅可发放已授权的主体商家代金券'
@@ -848,6 +853,12 @@ async function onIssue() {
   font-size: 24rpx;
   color: #556670;
   line-height: 1.5;
+}
+.note--alliance {
+  margin-top: 16rpx;
+  background: #eef6f5;
+  color: #3d6a68;
+  font-size: 22rpx;
 }
 
 /* ---------- 数量步进 ---------- */
