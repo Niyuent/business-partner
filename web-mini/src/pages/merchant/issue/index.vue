@@ -42,9 +42,9 @@ const createForm = ref({
   itemName: '',
   faceValue: 15,
   thresholdAmount: 0,
-  /** 积分兑换所需积分；>0 时该券进入积分兑换商城，会员花 N 积分兑换 */
+  /** 积分兑换所需积分；>0 时该券进入商家积分兑换区，会员花 N 积分兑换 */
   pointsCost: 0,
-  /** 是否上架积分兑换商城（仅 pointsCost>0 有意义） */
+  /** 是否上架商家积分兑换区（仅 pointsCost>0 有意义） */
   exchangeEnabled: true,
   /** 每人限兑张数，0 = 不限领 */
   perUserLimit: 0,
@@ -278,7 +278,7 @@ async function onQuickCreate() {
       validDays: days,
       totalStock: stock,
       quantity: Math.min(50, Math.max(1, Number(quantity.value) || 1)),
-      // 积分兑换价：>0 时该券进入积分兑换商城，会员花 N 积分兑换（后端据此自动上架）
+      // 积分兑换价：>0 时该券进入商家积分兑换区，会员花 N 积分兑换（后端据此自动上架）
       pointsCost: cost,
       exchangeEnabled: f.exchangeEnabled,
       perUserLimit,
@@ -312,7 +312,7 @@ async function onQuickCreate() {
     const res = await quickIssueCoupon(payload);
     createOpen.value = false;
     uni.showToast({ title: res.issued ? '生成并发放成功' : '券已生成', icon: 'success' });
-    const where = res.allianceId ? `，已投放到联盟 #${res.allianceId} 积分商城` : '';
+    const where = res.allianceId ? '，已进入所选商家的积分兑换区' : '';
     const scopeTip =
       res.applyScope === 'SPECIFIED_STORES'
         ? `，限 ${res.scopeStoreIds?.length ?? 0} 家适用门店核销`
@@ -537,8 +537,8 @@ async function onIssue() {
           </view>
         </view>
         <view class="note note--alliance">
-          投放联盟按所选商家自动归属：每个联盟的积分商城各自独立，一次发券只进入一个联盟商城；
-          「全体」指本联盟内全体商家，不跨联盟。
+          「适用商家」决定这张券出现在哪些商家的积分兑换区、以及能在哪些门店核销；
+          每家店看到的兑换区都不一样。「全体」指本联盟内全体商家，不跨联盟。
         </view>
 
         <!-- 发放对象 -->
@@ -603,7 +603,7 @@ async function onIssue() {
         <text class="foot">
           {{
             isMain
-              ? '支持选某家 / 多家 / 本联盟全体商家发放，券进入对应联盟的积分商城'
+              ? '支持选某家 / 多家 / 本联盟全体商家发放，券会进入这些商家各自的积分兑换区'
               : canQuickCreate
                 ? '可发放授权主体券，或快速新建本店附属券'
                 : '附属商家仅可发放已授权的主体商家代金券'
@@ -715,13 +715,13 @@ async function onIssue() {
             <input v-model.number="createForm.thresholdAmount" class="inp" type="digit" />
           </template>
 
-          <!-- 积分兑换价：>0 时该券进入会员的积分兑换商城，会员花 N 积分兑换 -->
+          <!-- 积分兑换价：>0 时该券进入会员的商家积分兑换区，会员花 N 积分兑换 -->
           <text class="label">兑换所需积分（会员花多少分换这张券）</text>
-          <input v-model.number="createForm.pointsCost" class="inp" type="number" placeholder="0 = 不进兑换商城（仅直接发放）" />
-          <text class="label label--sub">填 0 则按所选对象直接发放；填 &gt;0 则该券上架到会员的「积分兑换商城」，会员花对应积分兑换</text>
+          <input v-model.number="createForm.pointsCost" class="inp" type="number" placeholder="0 = 不参与积分兑换（仅直接发放）" />
+          <text class="label label--sub">填 0 则按所选对象直接发放；填 &gt;0 则该券进入「适用商家」各自的积分兑换区，会员用在那家店攒的积分兑换</text>
 
           <template v-if="createForm.pointsCost > 0">
-            <text class="label">积分兑换商城</text>
+            <text class="label">商家积分兑换区</text>
             <view class="pm-seg">
               <view
                 class="pm-seg__i"

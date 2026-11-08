@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { BizException, ReasonCode } from '../../common/exceptions/biz.exception';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { JwtPayload } from '../auth/jwt-payload';
 import { UserJwtPayload } from '../auth/user-jwt-payload';
 import { ExchangePointsDto, QueryExchangeRecordsDto, QueryPointTransactionsDto } from '../point/dto/point.dto';
 import { PointService } from '../point/point.service';
+import { ExchangeAtShopDto } from './shop-exchange.dto';
 
 /**
  * H5 / C 端业务服务（S5.1）
@@ -111,6 +113,9 @@ export class H5Service {
               subtitle: true,
               allianceId: true,
               alliance: { select: { name: true } },
+              applyScope: true,
+              ownerMerchant: { select: { name: true } },
+              stores: { select: { store: { select: { name: true } } } },
             },
           },
         },
@@ -120,6 +125,19 @@ export class H5Service {
       }),
       this.prisma.couponInstance.count({ where }),
     ]);
+    // 核销已取消联盟限制，卡包改按「适用范围」告诉用户这张券能去哪用
+    const scopeText = (t: (typeof rows)[number]['template']) => {
+      if (!t) return '';
+      if (t.applyScope === 'SPECIFIED_STORES' && t.stores.length) {
+        const names = t.stores.map((s) => s.store.name).filter(Boolean);
+        if (names.length) {
+          return `仅限 ${names.slice(0, 2).join('、')}${names.length > 2 ? ' 等' : ''} 使用`;
+        }
+        return '指定门店可用';
+      }
+      if (t.applyScope === 'ALL_STORES') return '全部门店可用';
+      return t.ownerMerchant?.name ? `${t.ownerMerchant.name} 提供` : '';
+    };
     return {
       list: rows.map((row) => ({
         id: row.id,
@@ -128,9 +146,10 @@ export class H5Service {
         name: row.template?.name ?? '代金券',
         subtitle: row.template?.subtitle ?? '',
         faceValue: Number(row.template?.faceValue ?? 0),
-        /** 券所属联盟：卡包按联盟分组，避免用户拿着联盟A的券跑到联盟B的店 */
+        /** 兼容字段：卡包已取消联盟筛选，旧前端仍可能读它 */
         allianceId: row.template?.allianceId ?? 0,
         allianceName: row.template?.alliance?.name ?? '',
+        scopeText: scopeText(row.template),
         expireAt: row.expireAt,
         usedAt: row.usedAt,
       })),
@@ -209,6 +228,290 @@ export class H5Service {
         remark: dto.remark,
       },
       this.scope(p),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // 「逛商家」：积分兑换不再有独立商城，而是藏进每一家商家的页面里。
+  // 会员端不再出现联盟概念：
+  //   · 可见券 = 本店可用券（自己发的 / 适用门店含本店的 / 全店通用的），不按联盟过滤；
+  //   · 可扣分 = 本店攒的分（point_transactions.merchantId = 当前商家）；
+  //   · 券列表、余额、兑换入口三者口径完全一致，核销也只认适用门店。
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /** 半正矢公式算两点距离（米） */
+  private distanceMeters(lat1: number, lng1: number, lat2: number, lng2: number) {
+    const rad = (v: number) => (v * Math.PI) / 180;
+    const dLat = rad(lat2 - lat1);
+    const dLng = rad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return Math.round(6371000 * 2 * Math.asin(Math.min(1, Math.sqrt(a))));
+  }
+
+  /** 我在这家店可用积分：该商家发的、未过期且没花完的批次之和（与兑换扣分同口径） */
+  private async shopAvailablePoints(userId: number, merchantId: number) {
+    const rows = await this.prisma.$queryRaw<Array<{ remain: bigint | number | null }>>`
+      SELECT COALESCE(SUM(pt.remainingAmount), 0) AS remain
+      FROM point_transactions pt
+      WHERE pt.userId = ${userId}
+        AND pt.merchantId = ${merchantId}
+        AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
+        AND pt.remainingAmount > 0
+        AND (pt.expireAt IS NULL OR pt.expireAt > NOW(3))`;
+    return Number(rows[0]?.remain ?? 0);
+  }
+
+  /** 附近商家：已加入联盟的商家，按手机定位由近到远；没坐标/未授权的排在后面。 */
+  async nearbyMerchants(p: UserJwtPayload, lng?: number, lat?: number) {
+    const hasLocation =
+      Number.isFinite(lng) &&
+      Number.isFinite(lat) &&
+      (lng as number) >= -180 &&
+      (lng as number) <= 180 &&
+      (lat as number) >= -90 &&
+      (lat as number) <= 90;
+
+    const [memberships, alliances] = await Promise.all([
+      this.prisma.merchantAlliance.findMany({ select: { merchantId: true } }),
+      this.prisma.alliance.findMany({ select: { mainMerchantId: true } }),
+    ]);
+    const joined = new Set<number>([
+      ...memberships.map((row) => row.merchantId),
+      ...alliances.map((row) => row.mainMerchantId),
+    ]);
+    if (!joined.size) return { located: hasLocation, total: 0, list: [] };
+
+    const merchants = await this.prisma.merchant.findMany({
+      where: { id: { in: [...joined] }, status: 'APPROVED' },
+      select: { id: true, name: true, city: true, district: true, address: true },
+      orderBy: { id: 'asc' },
+    });
+    const ids = merchants.map((row) => row.id);
+    const [stores, pointRows] = await Promise.all([
+      this.prisma.store.findMany({
+        where: { status: 'OPEN', merchantId: { in: ids } },
+        select: {
+          id: true,
+          name: true,
+          merchantId: true,
+          district: true,
+          address: true,
+          businessHours: true,
+          lng: true,
+          lat: true,
+        },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.$queryRaw<
+        Array<{
+          merchantId: number | bigint | null;
+          remain: bigint | number | null;
+          earned: bigint | number | null;
+        }>
+      >`
+        SELECT pt.merchantId AS merchantId,
+               SUM(CASE WHEN pt.remainingAmount > 0
+                         AND (pt.expireAt IS NULL OR pt.expireAt > NOW(3))
+                        THEN pt.remainingAmount ELSE 0 END) AS remain,
+               SUM(CASE WHEN pt.type = 'EARN' THEN pt.amount ELSE 0 END) AS earned
+        FROM point_transactions pt
+        WHERE pt.userId = ${p.userId}
+          AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
+        GROUP BY pt.merchantId`,
+    ]);
+
+    const pointsOf = new Map<number, { remain: number; earned: number }>();
+    for (const row of pointRows) {
+      if (row.merchantId == null) continue;
+      pointsOf.set(Number(row.merchantId), {
+        remain: Number(row.remain ?? 0),
+        earned: Number(row.earned ?? 0),
+      });
+    }
+    const storesOf = new Map<number, typeof stores>();
+    stores.forEach((store) => {
+      const bucket = storesOf.get(store.merchantId) || [];
+      bucket.push(store);
+      storesOf.set(store.merchantId, bucket);
+    });
+
+    const list = merchants.map((merchant) => {
+      const shopStores = storesOf.get(merchant.id) || [];
+      let primary = shopStores[0];
+      let meters: number | null = null;
+      if (hasLocation) {
+        for (const store of shopStores) {
+          if (store.lat == null || store.lng == null) continue;
+          const d = this.distanceMeters(
+            lat as number,
+            lng as number,
+            Number(store.lat),
+            Number(store.lng),
+          );
+          if (meters == null || d < meters) {
+            meters = d;
+            primary = store;
+          }
+        }
+      }
+      const address = primary
+        ? [primary.district, primary.address].filter(Boolean).join(' ')
+        : [merchant.city, merchant.district, merchant.address].filter(Boolean).join(' ');
+      const mine = pointsOf.get(merchant.id);
+      let distanceText = '';
+      if (meters != null) {
+        distanceText = meters < 1000 ? `${meters} m` : `${(meters / 1000).toFixed(1)} km`;
+      }
+      return {
+        merchantId: merchant.id,
+        name: merchant.name,
+        address: address || '地址待完善',
+        hours: primary?.businessHours || '',
+        storeId: primary?.id ?? null,
+        storeName: primary?.name || '',
+        distanceMeters: meters,
+        distanceText,
+        availablePoints: mine?.remain ?? 0,
+        earnedPoints: mine?.earned ?? 0,
+      };
+    });
+
+    list.sort((a, b) => {
+      if (a.distanceMeters != null && b.distanceMeters != null) {
+        return a.distanceMeters - b.distanceMeters || a.merchantId - b.merchantId;
+      }
+      if (a.distanceMeters != null) return -1;
+      if (b.distanceMeters != null) return 1;
+      return b.availablePoints - a.availablePoints || a.merchantId - b.merchantId;
+    });
+    return { located: hasLocation, total: list.length, list };
+  }
+
+  /** 某家商家的积分兑换区：本店可用券 + 在这家店可用积分（不按联盟过滤） */
+  async shopExchangeTemplates(p: UserJwtPayload, merchantId: number) {
+    if (!merchantId || merchantId < 1) {
+      throw BizException.badRequest(ReasonCode.MERCHANT_ID_REQUIRED, '请先选择一家商家');
+    }
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id: merchantId },
+      select: { id: true, name: true, status: true, city: true, district: true, address: true },
+    });
+    if (!merchant || merchant.status !== 'APPROVED') {
+      throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '这家商家还不能兑换');
+    }
+    const shopStores = await this.prisma.store.findMany({
+      where: { status: 'OPEN', merchantId },
+      select: { id: true, district: true, address: true, businessHours: true },
+      orderBy: { id: 'asc' },
+    });
+    const storeIds = shopStores.map((store) => store.id);
+
+    // 与核销口径保持一致：只列真能用的范围。SPECIFIED_MERCHANTS 核销侧尚未实现，
+    // 列出来只会让用户兑到一张用不了的券。
+    const scopeOr: Prisma.CouponTemplateWhereInput[] = [
+      { ownerMerchantId: merchantId },
+      { applyScope: 'ALL_STORES' },
+    ];
+    if (storeIds.length) {
+      scopeOr.push({ stores: { some: { storeId: { in: storeIds } } } });
+    }
+
+    const [rows, availablePoints, ownedRows] = await Promise.all([
+      this.prisma.couponTemplate.findMany({
+        where: {
+          status: 'PUBLISHED',
+          pointsCost: { gt: 0 },
+          exchangeEnabled: true,
+          applyScope: { in: ['ALL_STORES', 'SPECIFIED_STORES'] },
+          OR: scopeOr,
+        },
+        include: { ownerMerchant: { select: { name: true } } },
+        orderBy: { id: 'asc' },
+      }),
+      this.shopAvailablePoints(p.userId, merchantId),
+      this.prisma.couponInstance.findMany({
+        where: { userId: p.userId },
+        select: { templateId: true },
+      }),
+    ]);
+
+    const ownedCount = new Map<number, number>();
+    for (const row of ownedRows) {
+      const id = Number(row.templateId ?? 0);
+      if (id) ownedCount.set(id, (ownedCount.get(id) ?? 0) + 1);
+    }
+
+    const list = rows
+      .filter((row) => row.totalStock - row.issuedCount > 0)
+      .map((row) => {
+        const owned = ownedCount.get(row.id) ?? 0;
+        return {
+          id: row.id,
+          name: row.name,
+          subtitle: row.subtitle,
+          faceValue: Number(row.faceValue),
+          thresholdAmount: Number(row.thresholdAmount),
+          pointsCost: row.pointsCost,
+          remainingStock: row.totalStock - row.issuedCount,
+          perUserLimit: row.perUserLimit,
+          ownerMerchantId: row.ownerMerchantId,
+          ownerMerchantName: row.ownerMerchant?.name ?? merchant.name,
+          scopeText: row.applyScope === 'ALL_STORES' ? '全店通用' : '指定门店可用',
+          affordable: availablePoints >= row.pointsCost,
+          ownedCount: owned,
+          limitReached: row.perUserLimit > 0 && owned >= row.perUserLimit,
+        };
+      });
+
+    const primary = shopStores[0];
+    return {
+      merchant: {
+        id: merchant.id,
+        name: merchant.name,
+        address: primary
+          ? [primary.district, primary.address].filter(Boolean).join(' ')
+          : [merchant.city, merchant.district, merchant.address].filter(Boolean).join(''),
+        hours: primary?.businessHours || '',
+      },
+      availablePoints,
+      list,
+    };
+  }
+
+  /** 按商家兑换：只扣这家店攒的分，且不看券所属联盟（前端完全不传联盟） */
+  async exchangeAtShop(p: UserJwtPayload, merchantId: number, dto: ExchangeAtShopDto) {
+    const view = await this.shopExchangeTemplates(p, merchantId);
+    const item = view.list.find((row) => row.id === dto.templateId);
+    if (!item) {
+      throw BizException.badRequest(
+        ReasonCode.TEMPLATE_NOT_AVAILABLE,
+        `这张券不在「${view.merchant.name}」的兑换区（可能已下架或兑完了）`,
+      );
+    }
+    if (item.limitReached) {
+      throw BizException.conflict(
+        ReasonCode.PER_USER_LIMIT_EXCEEDED,
+        `「${item.name}」每人限兑 ${item.perUserLimit} 张，您已兑过 ${item.ownedCount} 张`,
+      );
+    }
+    const template = await this.prisma.couponTemplate.findUnique({
+      where: { id: dto.templateId },
+      select: { allianceId: true },
+    });
+    return this.points.exchange(
+      {
+        userId: p.userId,
+        allianceId: template?.allianceId || 1,
+        templateId: dto.templateId,
+        requestId: dto.requestId,
+        channel: 'H5' as const,
+      },
+      this.scope(p),
+      undefined,
+      undefined,
+      { merchantId },
     );
   }
 }

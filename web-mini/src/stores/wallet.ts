@@ -11,10 +11,11 @@ export type WalletRow = {
   expire: string;
   /** 原始到期时间：expire 已被格式化，临期计算必须用这个 */
   expireAt: string;
-  /** 所属联盟 id，卡包按联盟筛选 */
+  /** 兼容字段：卡包已取消联盟筛选，保留供旧逻辑读取 */
   allianceId: number;
-  /** 所属联盟/商家名，卡包里告诉用户「这张券在哪家用」 */
   allianceName: string;
+  /** 适用范围文案（核销只认门店范围，不再认联盟） */
+  scopeText: string;
 };
 
 type Bucket = {
@@ -45,6 +46,7 @@ export function toWalletRow(row: CouponCard): WalletRow {
     expireAt: row.expireAt,
     allianceId: row.allianceId ?? 0,
     allianceName: row.allianceName || '',
+    scopeText: row.scopeText || '',
   };
 }
 

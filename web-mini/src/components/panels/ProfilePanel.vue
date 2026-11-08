@@ -232,10 +232,10 @@ watch(
             <text class="pm-row__x">›</text>
           </view>
           <view class="pm-row" hover-class="press" @tap="go('/pages/member/galaxy/index')">
-            <view class="row-ico">盟</view>
+            <view class="row-ico">店</view>
             <view class="pm-row__main">
-              <view class="pm-row__t">周围商家联盟</view>
-              <view class="pm-row__d">看看联盟里有哪些店</view>
+              <view class="pm-row__t">逛商家</view>
+              <view class="pm-row__d">按距离找附近的店，用攒的积分换券</view>
             </view>
             <text class="pm-row__x">›</text>
           </view>

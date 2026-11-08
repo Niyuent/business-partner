@@ -95,8 +95,10 @@ export interface CouponCard {
   faceValue: number;
   /** 券所属联盟（卡包按联盟分组，避免拿着联盟A的券跑到联盟B的店） */
   allianceId?: number;
-  /** 券所属联盟名（后端补的，用于卡包显示「在哪家用」） */
+  /** 券所属联盟名（兼容旧版，界面已不再展示联盟） */
   allianceName?: string | null;
+  /** 适用范围文案，例如「仅限 城南旗舰店 使用」 */
+  scopeText?: string;
   expireAt: string;
 }
 

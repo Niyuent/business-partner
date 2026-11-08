@@ -35,18 +35,8 @@ const counts = ref({ UNUSED: 0, USED: 0, EXPIRED: 0 });
 
 const showSkeleton = computed(() => loading.value && !list.value.length && !wallet.snapshot(status.value).ready);
 
-/** 卡包按券所属联盟筛选：修了跨联盟核销后，用户必须知道手里的券该去哪个联盟用 */
-const allianceFilter = ref(0);
-const allianceChips = computed(() => {
-  const map = new Map<number, string>();
-  for (const row of list.value) {
-    if (row.allianceId) map.set(row.allianceId, row.allianceName || `联盟${row.allianceId}`);
-  }
-  return [{ id: 0, name: '全部' }, ...[...map].map(([id, name]) => ({ id, name }))];
-});
-const visibleList = computed(() =>
-  allianceFilter.value ? list.value.filter((row) => row.allianceId === allianceFilter.value) : list.value,
-);
+/** 卡包已取消联盟筛选：券能不能用只看适用范围，不再按联盟分组 */
+const visibleList = computed(() => list.value);
 
 /** 7 天内到期（含今天）的未使用券；只统计已加载行，用作提醒足够了。 */
 const expiringRows = computed(() =>
@@ -222,21 +212,6 @@ defineExpose({ dispose: () => { clearQrCanvas(); disposeQrCache(); } });
         >{{ tab.text }} {{ counts[tab.key] || 0 }}</view>
       </view>
 
-      <scroll-view
-        v-if="allianceChips.length > 2"
-        scroll-x
-        class="chips"
-        :show-scrollbar="false"
-      >
-        <view
-          v-for="chip in allianceChips"
-          :key="chip.id"
-          class="chip"
-          :class="{ on: chip.id === allianceFilter }"
-          @tap="allianceFilter = chip.id"
-        >{{ chip.name }}</view>
-      </scroll-view>
-
       <view class="list">
         <view v-if="showSkeleton">
           <view v-for="i in 3" :key="i" class="pm-skel skel-row" />
@@ -245,8 +220,8 @@ defineExpose({ dispose: () => { clearQrCanvas(); disposeQrCache(); } });
           <text class="fail__t">{{ errorText }}</text>
         </view>
         <view v-else-if="!visibleList.length" class="pm-card pm-empty">
-          <view class="pm-empty__t">{{ list.length ? '这个联盟还没有券' : '这里还没有券' }}</view>
-          <view class="pm-empty__d">券只能在所属联盟的门店使用，切换上方联盟看看</view>
+          <view class="pm-empty__t">这里还没有券</view>
+          <view class="pm-empty__d">去「逛商家」选一家店，用攒的积分换一张</view>
         </view>
         <template v-else>
           <view
@@ -264,7 +239,7 @@ defineExpose({ dispose: () => { clearQrCanvas(); disposeQrCache(); } });
             </view>
             <view class="cpn__main">
               <text class="cpn__name">{{ item.name }}</text>
-              <text v-if="item.allianceName" class="cpn__alliance">仅限{{ item.allianceName }}门店使用</text>
+              <text v-if="item.scopeText" class="cpn__alliance">{{ item.scopeText }}</text>
               <text class="cpn__date" :class="{ 'cpn__date--urgent': isUrgent(item) }">
                 至 {{ item.expire }}{{ urgentText(item) }}
               </text>

@@ -1073,7 +1073,17 @@ export class PointService {
    * 幂等：同一 `(userId, requestId)` 已存在 → **返回上次结果**（200 + `idempotent:true`），
    * 不是 409 —— 幂等语义下重复提交应当看到同一个结果，而不是「被拒绝」。
    */
-  async exchange(dto: ExchangePointsDto, user: JwtPayload, ip?: string, ua?: string) {
+  async exchange(
+    dto: ExchangePointsDto,
+    user: JwtPayload,
+    ip?: string,
+    ua?: string,
+    ctx?: { merchantId?: number },
+  ) {
+    // 「逛商家」兑换：只从当前进入的这家商家所发的积分批次里扣，且不再看券所属联盟。
+    // 不传 merchantId 时完全沿用旧的联盟积分池规则（后台代客兑换与回归脚本都依赖它）。
+    const shopMerchantId = ctx?.merchantId && ctx.merchantId > 0 ? Number(ctx.merchantId) : 0;
+    const shopMode = shopMerchantId > 0;
     if (!dto.allianceId || dto.allianceId < 1) {
       throw BizException.badRequest(ReasonCode.ALLIANCE_ID_REQUIRED, '兑换必须指定 allianceId');
     }
@@ -1110,7 +1120,8 @@ export class PointService {
     if (!template) {
       throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, `券模板 #${dto.templateId} 不存在`);
     }
-    if (template.allianceId !== allianceId) {
+    // 商家维度兑换已取消联盟筛选：只要券能在这家店用，就允许用这家店攒的分兑换。
+    if (!shopMode && template.allianceId !== allianceId) {
       throw BizException.badRequest(
         ReasonCode.ALLIANCE_MISMATCH,
         `券模板「${template.name}」属于联盟 #${template.allianceId}，与请求 allianceId=#${allianceId} 不一致`,
@@ -1188,7 +1199,8 @@ export class PointService {
       }
     }
 
-    const isSubCoupon = template.ownerType === CouponOwnerType.SUB_COUPON;
+    // 商家维度不再区分主体分/附属分：本店攒的分就是本店能花的全部
+    const isSubCoupon = !shopMode && template.ownerType === CouponOwnerType.SUB_COUPON;
     const policy: ExchangeConsumePolicy = isSubCoupon ? 'MAIN_ONLY' : 'SUB_FIRST';
 
     // ③ 按联盟 + sourceRole 预检可用积分
@@ -1197,7 +1209,9 @@ export class PointService {
     // 但记在别的联盟账户里的批次**。一家店同时挂 A、B 两个联盟时，
     // 顾客在这家店拿到的分天然可以在两个联盟花（这是产品明确要求的）。
     const now = new Date();
-    const pool = await this.exchangePool(dto.userId, allianceId, now);
+    const pool = shopMode
+      ? await this.shopExchangePool(dto.userId, shopMerchantId, now)
+      : await this.exchangePool(dto.userId, allianceId, now);
     const totalAvailable = pool.total;
     const mainAvailable = pool.main;
     const subAvailable = pool.sub;
@@ -1214,8 +1228,10 @@ export class PointService {
     } else if (totalAvailable < pointsCost) {
       throw BizException.conflict(
         ReasonCode.BALANCE_NOT_ENOUGH,
-        `可用积分不足：需 ${pointsCost}，当前可兑 ${totalAvailable}` +
-          '（含同时属于本联盟的商家所发积分）',
+        shopMode
+          ? `在这家店可用积分不足：需 ${pointsCost}，当前只有 ${totalAvailable} 分`
+          : `可用积分不足：需 ${pointsCost}，当前可兑 ${totalAvailable}` +
+              '（含同时属于本联盟的商家所发积分）',
       );
     }
 
@@ -1257,6 +1273,7 @@ export class PointService {
             pointsCost,
             now,
             policy,
+            shopMerchantId || undefined,
           );
 
           // 按账户分组：每个账户一次性乐观锁扣减，避免逐条更新版本号
@@ -1296,7 +1313,11 @@ export class PointService {
             afterBalance.set(accountId, next);
           }
 
-          const balanceAfter = afterBalance.get(account.id) ?? account.balance;
+          // 商家维度扣的是该商家发的批次，可能分散在多个联盟账户里；
+          // 这里对外报「本店还剩多少可用分」而不是某个账户的余额，避免显示成 0 分。
+          const balanceAfter = shopMode
+            ? Math.max(0, available - pointsCost)
+            : (afterBalance.get(account.id) ?? account.balance);
 
           // ⑥ 生成券实例：积分兑换来的券**归属主体商家**（券是主体的资产，只是发给用户）
           const expireAt = this.computeCouponExpireAt(template, now);
@@ -1339,7 +1360,7 @@ export class PointService {
                 amount: -d.amount,
                 remainingAmount: 0,
                 balanceAfter: next,
-                merchantId: template.ownerMerchantId,
+                merchantId: shopMode ? shopMerchantId : template.ownerMerchantId,
                 operatorId: user.sub,
                 relatedCouponInstanceId: instance.id,
                 // S4 收口：记录「这笔扣减来自哪个 EARN 批次」改用 originBatchId（不再占用 sourceTransactionId，
@@ -1373,7 +1394,7 @@ export class PointService {
               pointsCost,
               requestId: dto.requestId,
               channel: dto.channel ?? 'H5',
-              merchantId: template.ownerMerchantId,
+              merchantId: shopMode ? shopMerchantId : template.ownerMerchantId,
               operatorId: user.sub,
               remark: dto.remark ?? null,
             },
@@ -1397,6 +1418,7 @@ export class PointService {
                 balance: balanceAfter,
                 pointsCost,
                 allianceId,
+                merchantId: shopMode ? shopMerchantId : null,
                 ownerType: template.ownerType,
                 policy,
                 couponInstanceId: instance.id,
@@ -1418,6 +1440,7 @@ export class PointService {
             expireAt,
             pointsCost,
             allianceId,
+            merchantId: shopMode ? shopMerchantId : null,
             ownerType: template.ownerType,
             balance: balanceAfter,
             deductions,
@@ -1917,6 +1940,25 @@ export class PointService {
   }
 
   /**
+   * 「逛商家」兑换的可用积分：只算这家商家发给该用户、尚未过期且没花完的批次。
+   * 不再看联盟、也不再区分主体分/附属分 —— 从哪家店进，就用哪家店攒的分。
+   */
+  private async shopExchangePool(userId: number, merchantId: number, now: Date) {
+    const rows = await this.prisma.$queryRaw<Array<{ remaining: bigint | number }>>(
+      Prisma.sql`
+        SELECT pt.remainingAmount AS remaining
+        FROM point_transactions pt
+        WHERE pt.userId = ${userId}
+          AND pt.merchantId = ${merchantId}
+          AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
+          AND pt.remainingAmount > 0
+          AND (pt.expireAt IS NULL OR pt.expireAt > ${now})`,
+    );
+    const total = rows.reduce((sum, row) => sum + Number(row.remaining), 0);
+    return { total, main: total, sub: 0 };
+  }
+
+  /**
    * 兑换可用积分池（含「桥店」跨联盟批次）。
    *
    * 判定口径：
@@ -1974,7 +2016,18 @@ export class PointService {
     points: number,
     now: Date,
     policy: ExchangeConsumePolicy,
+    merchantId?: number,
   ): Promise<Array<FifoDeduction & { accountId: number; allianceId: number }>> {
+    // 商家维度：只取这家店发的批次，不看联盟；旧模式保持「本联盟 + 桥店」口径不变。
+    const batchScope = merchantId
+      ? Prisma.sql`AND pt.merchantId = ${merchantId}`
+      : Prisma.sql`AND (
+            pt.allianceId = ${allianceId}
+            OR EXISTS (
+              SELECT 1 FROM merchant_alliances ma
+              WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
+            )
+          )`;
     const raw = await tx.$queryRaw<
       Array<{
         id: bigint | number;
@@ -1998,13 +2051,7 @@ export class PointService {
           AND pt.type IN ('EARN', 'ADJUST', 'REFUND')
           AND pt.remainingAmount > 0
           AND (pt.expireAt IS NULL OR pt.expireAt > ${now})
-          AND (
-            pt.allianceId = ${allianceId}
-            OR EXISTS (
-              SELECT 1 FROM merchant_alliances ma
-              WHERE ma.allianceId = ${allianceId} AND ma.merchantId = pt.merchantId
-            )
-          )
+          ${batchScope}
         ORDER BY (pt.expireAt IS NULL), pt.expireAt ASC, pt.id ASC
         FOR UPDATE`,
     );
@@ -2030,7 +2077,10 @@ export class PointService {
     };
 
     let ordered: typeof batches;
-    if (policy === 'MAIN_ONLY') {
+    if (merchantId) {
+      // 本店攒的分不分主体/附属，纯按到期时间 FIFO
+      ordered = [...batches].sort(byExpire);
+    } else if (policy === 'MAIN_ONLY') {
       ordered = batches.filter((b) => b.sourceRole === AllianceRole.MAIN).sort(byExpire);
     } else {
       const sub = batches.filter((b) => b.sourceRole === AllianceRole.SUB).sort(byExpire);
@@ -2049,7 +2099,9 @@ export class PointService {
       }
       throw BizException.conflict(
         ReasonCode.BALANCE_NOT_ENOUGH,
-        `可用积分不足：需 ${points}，未过期批次可用 ${available}（过期积分不可用于扣减）`,
+        merchantId
+          ? `在这家店可用积分不足：需 ${points}，未过期可用 ${available}（别家店攒的分不能在这家用）`
+          : `可用积分不足：需 ${points}，未过期批次可用 ${available}（过期积分不可用于扣减）`,
       );
     }
 

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -6,6 +6,7 @@ import { UserJwtAuthGuard } from '../auth/user-jwt-auth.guard';
 import { UserJwtPayload } from '../auth/user-jwt-payload';
 import { ExchangePointsDto, QueryExchangeRecordsDto, QueryPointTransactionsDto } from '../point/dto/point.dto';
 import { H5Service } from './h5.service';
+import { ExchangeAtShopDto } from './shop-exchange.dto';
 
 /**
  * C 端 / H5 接口（S5.1）
@@ -114,5 +115,49 @@ export class H5Controller {
   @ApiOperation({ summary: '积分兑换代金券（userId 取自令牌；伪造 userId → 403）' })
   exchange(@CurrentUser() user: UserJwtPayload, @Body() dto: ExchangePointsDto) {
     return this.h5.exchange(user, dto);
+  }
+
+  // ── 「逛商家」：兑换区藏进每一家商家里，会员端不再出现联盟概念 ──
+
+  @Get('merchants/nearby')
+  @ApiOperation({
+    summary: '附近商家（按手机定位由近到远）',
+    description: '只返回已加入联盟的商家；带我在这家店可用积分。未授权定位或无坐标时按可用积分排序。',
+  })
+  nearbyMerchants(
+    @CurrentUser() user: UserJwtPayload,
+    @Query('lng') lng?: string,
+    @Query('lat') lat?: string,
+  ) {
+    return this.h5.nearbyMerchants(
+      user,
+      lng === undefined || lng === '' ? undefined : Number(lng),
+      lat === undefined || lat === '' ? undefined : Number(lat),
+    );
+  }
+
+  @Get('merchants/:merchantId/exchange-templates')
+  @ApiOperation({
+    summary: '某家商家的积分兑换区',
+    description: '本店可用券（本店发的 / 适用门店含本店的 / 全店通用的），不按联盟过滤；带在这家店可用积分。',
+  })
+  shopExchangeTemplates(
+    @CurrentUser() user: UserJwtPayload,
+    @Param('merchantId') merchantId: string,
+  ) {
+    return this.h5.shopExchangeTemplates(user, Number(merchantId));
+  }
+
+  @Post('merchants/:merchantId/exchange')
+  @ApiOperation({
+    summary: '在这家商家用本店攒的积分兑换券',
+    description: 'userId 取自令牌；扣分账户由路径里的商家决定，只扣该商家发的积分；不校验券所属联盟。',
+  })
+  exchangeAtShop(
+    @CurrentUser() user: UserJwtPayload,
+    @Param('merchantId') merchantId: string,
+    @Body() dto: ExchangeAtShopDto,
+  ) {
+    return this.h5.exchangeAtShop(user, Number(merchantId), dto);
   }
 }

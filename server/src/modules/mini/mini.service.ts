@@ -6,7 +6,8 @@ import { JwtPayload } from '../auth/jwt-payload';
 import { UserJwtPayload } from '../auth/user-jwt-payload';
 
 const MERCHANT_TABS = ['workbench', 'ai', 'verify', 'profile'] as const;
-const MEMBER_TABS = ['home', 'wallet', 'mall', 'profile'] as const;
+/** 会员端 4 个底部入口：积分商城已取消，兑换藏进「逛商家」里每家商家的页面 */
+const MEMBER_TABS = ['home', 'wallet', 'shops', 'profile'] as const;
 
 /** 会员码票据有效期：5 分钟。截图/拍照转发超过该时长即失效。 */
 const MEMBER_QR_TTL_SECONDS = 300;

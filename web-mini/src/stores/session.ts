@@ -7,8 +7,9 @@ export const MEMBER_HOME = '/pages/member/home/index';
 export const MERCHANT_HOME = '/pages/merchant/workbench/index';
 export const LOGIN_PAGE = '/pages/login/index';
 
-export const MEMBER_TABS = ['home', 'wallet', 'mall', 'profile'] as const;
-export const MERCHANT_TABS = ['workbench', 'verify', 'notification', 'profile'] as const;
+/** 积分商城已取消：兑换入口改为「逛商家」，藏进每家商家的页面里 */
+export const MEMBER_TABS = ['home', 'wallet', 'shops', 'profile'] as const;
+export const MERCHANT_TABS = ['workbench', 'ai', 'verify', 'profile'] as const;
 
 export function homeOf(role: MiniRole): string {
   return role === 'merchant' ? MERCHANT_HOME : MEMBER_HOME;

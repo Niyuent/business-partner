@@ -17,7 +17,7 @@
     },
     {
       "path": "pages/member/mall/index",
-      "style": { "navigationBarTitleText": "积分商城" }
+      "style": { "navigationBarTitleText": "逛商家" }
     },
     {
       "path": "pages/member/mine/index",
@@ -29,7 +29,7 @@
     },
     {
       "path": "pages/member/galaxy/index",
-      "style": { "navigationBarTitleText": "周围联盟", "enablePullDownRefresh": true, "backgroundTextStyle": "dark" }
+      "style": { "navigationBarTitleText": "逛商家", "enablePullDownRefresh": true, "backgroundTextStyle": "dark" }
     },
     {
       "path": "pages/member/points/index",
