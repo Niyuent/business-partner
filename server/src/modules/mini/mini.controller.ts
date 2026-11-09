@@ -1,8 +1,10 @@
-import { Controller, Get, ParseIntPipe, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, ParseIntPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
+import { AuthService } from '../auth/auth.service';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtPayload } from '../auth/jwt-payload';
+import { SwitchModeDto } from '../auth/dto/switch-mode.dto';
 import { UserJwtPayload } from '../auth/user-jwt-payload';
 import { MiniBootstrapGuard } from './mini-bootstrap.guard';
 import { MiniService } from './mini.service';
@@ -13,12 +15,23 @@ import { MiniService } from './mini.service';
 @Public()
 @UseGuards(MiniBootstrapGuard)
 export class MiniController {
-  constructor(private readonly mini: MiniService) {}
+  constructor(
+    private readonly mini: MiniService,
+    private readonly auth: AuthService,
+  ) {}
 
   @Get('bootstrap')
   @ApiOperation({ summary: '小程序启动身份：商家（AdminUser 且有 merchantId）或会员' })
   bootstrap(@CurrentUser() user: UserJwtPayload | JwtPayload) {
     return this.mini.bootstrap(user);
+  }
+
+  @Post('switch-mode')
+  @ApiOperation({
+    summary: '会员端 ↔ 商家端切换：按手机号对齐两侧账号，换发另一侧令牌',
+  })
+  switchMode(@CurrentUser() user: UserJwtPayload | JwtPayload, @Body() dto: SwitchModeDto) {
+    return this.auth.switchMode(user, dto.mode);
   }
 
   @Get('workbench')

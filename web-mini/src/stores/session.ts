@@ -46,6 +46,8 @@ export const useSessionStore = defineStore('session', {
     tabs: [] as string[],
     profileName: '',
     avatar: '',
+    /** 手机号在另一侧也有账号：会员端显示「切到商家端」，商家端显示「切到会员端」 */
+    switchable: uni.getStorageSync('mini_switchable') === true,
   }),
   actions: {
     hydrate() {
@@ -59,12 +61,18 @@ export const useSessionStore = defineStore('session', {
       }
       this.profileName = (uni.getStorageSync('mini_profile_name') as string) || '';
       this.avatar = (uni.getStorageSync('mini_avatar') as string) || '';
+      this.switchable = uni.getStorageSync('mini_switchable') === true;
     },
     setToken(token: string) {
       this.token = token;
       uni.setStorageSync(TOKEN_KEY, token);
     },
-    applyBootstrap(payload: { role: MiniRole; tabs?: string[]; profile?: { name?: string; avatar?: string | null } }) {
+    applyBootstrap(payload: {
+      role: MiniRole;
+      tabs?: string[];
+      profile?: { name?: string; avatar?: string | null };
+      switchable?: boolean;
+    }) {
       this.role = payload.role;
       this.tabs =
         payload.role === 'merchant'
@@ -74,9 +82,11 @@ export const useSessionStore = defineStore('session', {
           : normalizeMemberTabs(payload.tabs?.length ? payload.tabs : [...MEMBER_TABS]);
       this.profileName = payload.profile?.name || '';
       this.avatar = payload.profile?.avatar || '';
+      this.switchable = payload.switchable === true;
       uni.setStorageSync(ROLE_KEY, payload.role);
       uni.setStorageSync('mini_tabs', this.tabs);
       uni.setStorageSync('mini_profile_name', this.profileName);
+      uni.setStorageSync('mini_switchable', this.switchable);
       if (this.avatar) uni.setStorageSync('mini_avatar', this.avatar);
       else uni.removeStorageSync('mini_avatar');
     },
@@ -86,11 +96,13 @@ export const useSessionStore = defineStore('session', {
       this.tabs = [];
       this.profileName = '';
       this.avatar = '';
+      this.switchable = false;
       uni.removeStorageSync(TOKEN_KEY);
       uni.removeStorageSync(ROLE_KEY);
       uni.removeStorageSync('mini_tabs');
       uni.removeStorageSync('mini_profile_name');
       uni.removeStorageSync('mini_avatar');
+      uni.removeStorageSync('mini_switchable');
     },
   },
 });

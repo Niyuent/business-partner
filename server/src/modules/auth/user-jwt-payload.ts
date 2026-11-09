@@ -13,4 +13,11 @@ export interface UserJwtPayload {
   userId: number;
   openid: string;
   unionid: string | null;
+  /**
+   * 商家主动「切到会员端」时写入 member。
+   *
+   * 手机号同时存在于 users 与 admin_users 的账号，bootstrap 默认会把会员自动升级成商家；
+   * 带上这个标记后强制按会员身份进入，避免切换按钮点了却被弹回商家端。
+   */
+  view?: 'member';
 }

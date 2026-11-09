@@ -23,6 +23,8 @@ export interface MiniBootstrap {
   profile: MiniProfile;
   merchant: { id: number; name: string; storeId: number | null } | null;
   tabs: readonly string[];
+  /** true = 这个手机号在另一侧也有账号，可以「切到会员端 / 切到商家端」 */
+  switchable?: boolean;
 }
 
 @Injectable()
@@ -48,11 +50,16 @@ export class MiniService {
     }
 
     const admin = await this.findMerchantAdmin(account.phone);
-    if (admin) {
-      return this.merchantBody(admin, {
-        name: account.nickname || admin.realName || '微信用户',
-        avatar: account.avatar,
-      });
+    // 商家主动「切到会员端」时令牌带 view='member'，这里不能再按手机号自动升级成商家，
+    // 否则点了切换也会被弹回商家端。
+    if (admin && user.view !== 'member') {
+      return {
+        ...this.merchantBody(admin, {
+          name: account.nickname || admin.realName || '微信用户',
+          avatar: account.avatar,
+        }),
+        switchable: true,
+      };
     }
 
     return {
@@ -64,6 +71,7 @@ export class MiniService {
       },
       merchant: null,
       tabs: MEMBER_TABS,
+      switchable: !!admin,
     };
   }
 
@@ -76,10 +84,13 @@ export class MiniService {
       throw BizException.unauthorized(ReasonCode.ACCOUNT_DISABLED, '账号不存在或已停用');
     }
     if (admin.merchantId && admin.merchant?.status === 'APPROVED') {
-      return this.merchantBody(admin, {
-        name: admin.realName || admin.username,
-        avatar: null,
-      });
+      return {
+        ...this.merchantBody(admin, {
+          name: admin.realName || admin.username,
+          avatar: null,
+        }),
+        switchable: true,
+      };
     }
 
     return {
@@ -91,6 +102,7 @@ export class MiniService {
       },
       merchant: null,
       tabs: MEMBER_TABS,
+      switchable: false,
     };
   }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { useSessionStore } from '@/stores/session';
+import { switchRole } from '@/services/auth';
 import { fetchFinance, fetchWorkbench } from '@/services/merchant';
 import { fetchBilling, type Billing } from '@/services/subscription';
 import { logoutToLogin } from '@/utils/logout';
@@ -44,6 +45,19 @@ async function load() {
 
 function logout() {
   logoutToLogin();
+}
+
+/** 商家也能当会员用：按同一个手机号换发会员令牌，回到会员端 */
+const switchingMember = ref(false);
+async function switchToMember() {
+  if (switchingMember.value) return;
+  switchingMember.value = true;
+  try {
+    await switchRole('member');
+  } catch (error) {
+    switchingMember.value = false;
+    uni.showToast({ title: friendlyMessage(error, '切换会员端失败'), icon: 'none' });
+  }
 }
 
 function go(tab: string) {
@@ -208,6 +222,14 @@ watch(
           </view>
         </view>
 
+        <view
+          v-if="session.switchable"
+          class="pm-btn pm-btn--ghost switch"
+          hover-class="press"
+          @tap="switchToMember"
+        >
+          {{ switchingMember ? '切换中…' : '切换到会员端' }}
+        </view>
         <view class="pm-btn pm-btn--ghost logout" hover-class="press" @tap="logout">退出登录</view>
         <view class="foot-hint">小Z 商家端 · 商盟经营系统</view>
       </template>
@@ -239,6 +261,7 @@ watch(
 .row-ico--dark { background: #07262f; color: #7ff0dd; }
 
 .logout { margin-top: 32rpx; color: #c0342f; }
+.switch { margin-top: 32rpx; color: #00766a; }
 .foot-hint { margin: 28rpx 0 8rpx; text-align: center; font-size: 20rpx; color: #b3c0c7; }
 .fail__t { font-size: 26rpx; color: #c0342f; line-height: 1.6; }
 

@@ -6,6 +6,7 @@ import { RateLimitService } from '../../common/services/rate-limit.service';
 import { CurrentUser } from './current-user.decorator';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
+import { PhoneLoginDto } from './dto/phone-login.dto';
 import { UpdatePasswordDto } from './dto/update-password.dto';
 import { UserLoginDto } from './dto/user-login.dto';
 import { JwtPayload } from './jwt-payload';
@@ -41,6 +42,17 @@ export class AuthController {
     // 公开登录接口限流：同 IP 每分钟最多 20 次（防爆破 / 灌水）
     this.rateLimit.check(`user-login:${ip ?? 'unknown'}`, 20, 60 * 1000);
     return this.auth.userLogin(dto.code, ip, dto.inviterCode);
+  }
+
+  @Post('phone-login')
+  @Public()
+  @ApiOperation({
+    summary: '手机号登录（会员与商家共用）：命中商家账号进商家端，否则按会员处理',
+    description: '短信验证码上线前的过渡方案；当前无验证码，请勿在公网环境开放。',
+  })
+  phoneLogin(@Body() dto: PhoneLoginDto, @Ip() ip: string) {
+    this.rateLimit.check(`phone-login:${ip ?? 'unknown'}`, 20, 60 * 1000);
+    return this.auth.phoneLogin(dto.phone, ip);
   }
 
   @Get('profile')

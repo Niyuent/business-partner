@@ -126,6 +126,221 @@ export class AuthService {
     };
   }
 
+  /**
+   * 手机号登录（会员与商家共用入口，短信验证码上线前的过渡方案）。
+   *
+   * 判定顺序：
+   *  1. 手机号命中后台账号（ACTIVE、已挂商家且商家 APPROVED）→ 签发后台令牌，直接进商家端；
+   *  2. 否则按会员处理：users 有记录就复用，没有就按手机号创建（昵称取后 4 位）。
+   *
+   * 安全提示：当前没有验证码，知道手机号即可登录他人账号。
+   * TODO(短信验证码)：接入后在签发令牌前强制校验 code，并删除本注释。
+   */
+  async phoneLogin(phone: string, ip?: string) {
+    const normalized = String(phone || '').trim();
+
+    const admin = await this.prisma.adminUser.findFirst({
+      where: {
+        phone: normalized,
+        status: 'ACTIVE',
+        merchantId: { not: null },
+        merchant: { status: 'APPROVED' },
+      },
+      select: { id: true },
+    });
+    if (admin) {
+      const session = await this.issueAdminSession(admin.id, ip);
+      this.logger.log(`手机号登录命中商家账号 adminId=${admin.id}`);
+      return session;
+    }
+
+    let user = await this.prisma.user.findUnique({ where: { phone: normalized } });
+    if (!user) {
+      user = await this.prisma.user.create({
+        data: {
+          phone: normalized,
+          nickname: `用户${normalized.slice(-4)}`,
+          registeredAt: new Date(),
+        },
+      });
+    }
+    if (user.status !== 'ACTIVE') {
+      throw BizException.forbidden(ReasonCode.ACCOUNT_DISABLED, '用户已被禁用');
+    }
+
+    // 与微信登录保持一致：开积分账户（幂等），避免「我的积分」因无账户 404
+    await this.prisma.pointAccount.upsert({
+      where: { userId_allianceId: { userId: user.id, allianceId: 1 } },
+      create: { userId: user.id, allianceId: 1 },
+      update: {},
+    });
+
+    const payload: UserJwtPayload = {
+      kind: 'USER',
+      sub: user.id,
+      userId: user.id,
+      openid: user.openid ?? '',
+      unionid: user.unionid ?? null,
+    };
+    this.logger.log(`手机号登录成功 userId=${user.id}`);
+
+    return {
+      accessToken: this.jwt.sign(payload),
+      expiresIn: process.env.JWT_EXPIRES_IN ?? '2h',
+      role: 'member' as const,
+      user: {
+        id: user.id,
+        nickname: user.nickname,
+        phone: user.phone,
+        openid: user.openid,
+        unionid: user.unionid,
+      },
+    };
+  }
+
+  /**
+   * 会员端 ↔ 商家端切换。
+   *
+   * 两侧靠手机号对齐（users.phone ↔ admin_users.phone）：
+   *  - 切商家：手机号必须存在 ACTIVE 且商家已通过的后台账号，否则 403；
+   *  - 切会员：复用/创建 users 记录，令牌写入 view:'member'，
+   *    否则 bootstrap 会按手机号把商家又自动转回商家端。
+   */
+  async switchMode(user: UserJwtPayload | JwtPayload, mode: 'member' | 'merchant') {
+    const isUser = (user as UserJwtPayload).kind === 'USER';
+    const phone = isUser
+      ? (
+          await this.prisma.user.findUnique({
+            where: { id: (user as UserJwtPayload).userId },
+            select: { phone: true },
+          })
+        )?.phone
+      : (
+          await this.prisma.adminUser.findUnique({
+            where: { id: (user as JwtPayload).sub },
+            select: { phone: true },
+          })
+        )?.phone;
+
+    if (!phone) {
+      throw BizException.badRequest(ReasonCode.FORBIDDEN_SCOPE, '当前账号没有绑定手机号，无法切换身份');
+    }
+
+    if (mode === 'merchant') {
+      const admin = await this.prisma.adminUser.findFirst({
+        where: {
+          phone,
+          status: 'ACTIVE',
+          merchantId: { not: null },
+          merchant: { status: 'APPROVED' },
+        },
+        select: { id: true },
+      });
+      if (!admin) {
+        throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, `手机号 ${phone} 没有可用的商家账号`);
+      }
+      const session = await this.issueAdminSession(admin.id);
+      return {
+        accessToken: session.accessToken,
+        expiresIn: session.expiresIn,
+        role: 'merchant' as const,
+      };
+    }
+
+    let account = await this.prisma.user.findUnique({ where: { phone } });
+    if (!account) {
+      account = await this.prisma.user.create({
+        data: {
+          phone,
+          nickname: `用户${phone.slice(-4)}`,
+          registeredAt: new Date(),
+        },
+      });
+    }
+    if (account.status !== 'ACTIVE') {
+      throw BizException.forbidden(ReasonCode.ACCOUNT_DISABLED, '用户已被禁用');
+    }
+    await this.prisma.pointAccount.upsert({
+      where: { userId_allianceId: { userId: account.id, allianceId: 1 } },
+      create: { userId: account.id, allianceId: 1 },
+      update: {},
+    });
+
+    const payload: UserJwtPayload = {
+      kind: 'USER',
+      sub: account.id,
+      userId: account.id,
+      openid: account.openid ?? '',
+      unionid: account.unionid ?? null,
+      view: 'member',
+    };
+    return {
+      accessToken: this.jwt.sign(payload),
+      expiresIn: process.env.JWT_EXPIRES_IN ?? '2h',
+      role: 'member' as const,
+    };
+  }
+
+  /**
+   * 按后台账号签发令牌。手机号登录 / 角色切换共用，
+   * 载荷与 `/auth/login` 完全一致（含 roles/permissions），
+   * 否则商家端调后台鉴权接口会被 RolesGuard 拦下。
+   */
+  private async issueAdminSession(accountId: number, ip?: string): Promise<LoginResult> {
+    const account = await this.prisma.adminUser.findUnique({
+      where: { id: accountId },
+      include: { merchant: { select: { id: true, name: true, status: true } } },
+    });
+    if (!account) {
+      throw BizException.unauthorized(ReasonCode.INVALID_CREDENTIALS, '账号不存在');
+    }
+    if (account.status !== 'ACTIVE') {
+      throw BizException.forbidden(ReasonCode.ACCOUNT_DISABLED, '账号已停用');
+    }
+    if (account.merchant && account.merchant.status !== 'APPROVED') {
+      throw BizException.forbidden(
+        ReasonCode.MERCHANT_SUSPENDED,
+        `所属商家状态为 ${account.merchant.status}，暂不可登录`,
+      );
+    }
+
+    const { roles, permissions } = await this.loadGrants(account.id);
+    const payload: JwtPayload = {
+      sub: account.id,
+      username: account.username,
+      merchantId: account.merchantId ?? null,
+      storeId: account.storeId ?? null,
+      userType: account.userType,
+      roles,
+      permissions,
+    };
+
+    await this.prisma.adminUser.update({
+      where: { id: account.id },
+      data: { lastLoginAt: new Date(), lastLoginIp: ip ?? null },
+    });
+
+    return {
+      accessToken: this.jwt.sign(payload),
+      expiresIn: process.env.JWT_EXPIRES_IN ?? '2h',
+      user: {
+        id: account.id,
+        username: account.username,
+        realName: account.realName,
+        phone: account.phone,
+        userType: account.userType,
+        merchantId: account.merchantId ?? null,
+        merchantName: account.merchant?.name ?? null,
+        storeId: account.storeId ?? null,
+        storeName: null,
+        lastLoginAt: account.lastLoginAt,
+      },
+      roles,
+      permissions,
+      mustChangePassword: account.mustChangePassword,
+    };
+  }
+
   async login(username: string, password: string, ip?: string): Promise<LoginResult> {
     const account = await this.prisma.adminUser.findUnique({
       where: { username },
