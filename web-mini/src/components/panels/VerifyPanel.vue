@@ -774,7 +774,7 @@ watch(
       >
         <view>
           <view class="coupon__n">{{ item.name }}</view>
-          <view class="coupon__d">本店角色 {{ item.role === 'MAIN' ? '主体' : '附属' }}</view>
+          <view class="coupon__d">本店角色 {{ item.role === 'MAIN' ? '可管理' : '成员' }}</view>
         </view>
         <text class="coupon__act">选择</text>
       </view>

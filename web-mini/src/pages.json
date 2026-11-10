@@ -72,6 +72,14 @@
         {
           "path": "clearing/index",
           "style": { "navigationBarTitleText": "商家互结", "enablePullDownRefresh": true, "backgroundTextStyle": "dark" }
+        },
+        {
+          "path": "alliances/index",
+          "style": { "navigationBarTitleText": "我的联盟", "enablePullDownRefresh": true, "backgroundTextStyle": "dark" }
+        },
+        {
+          "path": "alliances/detail",
+          "style": { "navigationBarTitleText": "联盟详情", "enablePullDownRefresh": true, "backgroundTextStyle": "dark" }
         }
       ]
     }

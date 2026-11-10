@@ -11,6 +11,8 @@ import {
 } from '@/services/merchant';
 import { request } from '@/utils/request';
 import { friendlyMessage } from '@/utils/errors';
+import { useSessionStore } from '@/stores/session';
+import { fetchMyAlliances } from '@/services/alliance-insight';
 
 type TemplateRow = {
   id: number;
@@ -64,6 +66,9 @@ const quantity = ref(1);
 const resultText = ref('');
 const issued = ref<IssuedRow[]>([]);
 
+const session = useSessionStore();
+/** 「我的联盟」里设的默认联盟：新建的券归属它，可在联盟页切换 */
+const currentAlliance = ref<{ id: number; name: string } | null>(null);
 const isMain = computed(() => options.value?.merchantType === 'MAIN');
 const canQuickCreate = computed(() => !!options.value?.canQuickCreate);
 const merchants = computed(() => options.value?.merchants || []);
@@ -131,6 +136,16 @@ async function load() {
   loading.value = true;
   errorText.value = '';
   try {
+    session.hydrate();
+    // 默认联盟单独取，失败不影响发券主流程（只是不指定 allianceId，由后端推导）
+    void fetchMyAlliances()
+      .then((res) => {
+        const hit = res.list.find((r) => r.allianceId === session.currentAllianceId);
+        currentAlliance.value = hit ? { id: hit.allianceId, name: hit.name } : null;
+      })
+      .catch(() => {
+        currentAlliance.value = null;
+      });
     const opts = await fetchIssueOptions();
     options.value = opts;
     selectedIds.value = [opts.merchantId];
@@ -284,6 +299,8 @@ async function onQuickCreate() {
       perUserLimit,
       ...scope,
     };
+    // 券归属「我的联盟」里设的默认联盟；适用商家需属于同一联盟，否则后端会明确拒绝
+    if (currentAlliance.value) payload.allianceId = currentAlliance.value.id;
     if (f.benefitType === 'ITEM') {
       payload.itemName = itemName;
       payload.faceValue = face;
@@ -328,9 +345,13 @@ async function onQuickCreate() {
   }
 }
 
+function goAlliances() {
+  uni.navigateTo({ url: '/pages/merchant/alliances/index' });
+}
+
 function setScope(mode: 'one' | 'multi' | 'all') {
   if (!isMain.value && mode !== 'one') {
-    uni.showToast({ title: '附属商家只能发本店', icon: 'none' });
+    uni.showToast({ title: '当前账号只能发到本店', icon: 'none' });
     return;
   }
   scopeMode.value = mode;
@@ -452,7 +473,7 @@ async function onIssue() {
           <text class="pm-eyebrow">代金券发放</text>
           <view class="pm-hero__chip">
             <view class="pm-hero__dot" />
-            {{ isMain ? '主体商家' : canQuickCreate ? '附属 · 可自建' : '附属商家' }}
+            {{ isMain ? '可发全联盟' : canQuickCreate ? '可自建券' : '本店发券' }}
           </view>
         </view>
 
@@ -468,6 +489,11 @@ async function onIssue() {
           <view class="pm-hero__chip">{{ audience === 'USER' ? '指定会员' : '到店会员' }}</view>
         </view>
       </view>
+    </view>
+
+    <view v-if="currentAlliance" class="alliance-tip" hover-class="press" @tap="goAlliances">
+      <text>券归属：{{ currentAlliance.name }} · 适用商家需属于同一联盟</text>
+      <text class="alliance-tip__x">切换 ›</text>
     </view>
 
     <view class="pm-body">
@@ -528,7 +554,7 @@ async function onIssue() {
                 <text class="pm-row__t ellipsis">{{ m.name }}</text>
               </view>
               <text class="pm-pill" :class="m.role === 'MAIN' ? 'pm-pill--teal' : 'pm-pill--muted'">
-                {{ m.role === 'MAIN' ? '主体' : '附属' }}
+                {{ m.role === 'MAIN' ? '可管理' : '成员' }}
               </text>
             </view>
             <view v-if="!merchants.length" class="pm-empty">
@@ -605,8 +631,8 @@ async function onIssue() {
             isMain
               ? '支持选某家 / 多家 / 本联盟全体商家发放，券会进入这些商家各自的积分兑换区'
               : canQuickCreate
-                ? '可发放授权主体券，或快速新建本店附属券'
-                : '附属商家仅可发放已授权的主体商家代金券'
+                ? '可发放联盟已授权的券，或快速新建本店券'
+                : '当前账号仅可发放联盟已授权的代金券'
           }}
         </text>
       </template>
@@ -1199,4 +1225,10 @@ async function onIssue() {
   max-width: 56%;
   text-align: right;
 }
+.alliance-tip {
+  display: flex; align-items: center; justify-content: space-between; gap: 16rpx;
+  margin: 20rpx 28rpx 0; padding: 20rpx 24rpx; border-radius: 16rpx;
+  background: #eaf5f3; font-size: 22rpx; line-height: 1.5; color: #38616a;
+}
+.alliance-tip__x { flex-shrink: 0; color: #0b8b7b; font-weight: 600; }
 </style>

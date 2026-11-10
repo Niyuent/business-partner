@@ -47,9 +47,9 @@ function wxCode(): Promise<string> {
 /** 种子数据里的后台账号，仅供开发者工具快速进入商家端；发布构建下为空数组。 */
 export const MERCHANT_TEST_ACCOUNTS = IS_DEV
   ? ([
-      { phone: '13900000001', label: '王主体', hint: '主体商家' },
-      { phone: '13900000002', label: '陈城南', hint: '城南旗舰店' },
-      { phone: '13900000101', label: '赵店长', hint: '中心店店员' },
+      { phone: '13900000001', label: '星链商盟', hint: '商家' },
+      { phone: '13900000002', label: '城南旗舰店', hint: '商家' },
+      { phone: '13900000101', label: '中心店', hint: '商家' },
     ] as const)
   : [];
 

@@ -132,7 +132,7 @@ watch(
 
         <view v-if="billing?.mainMember.blocked" class="pm-card warn">
           <view class="warn__main">
-            <text class="warn__t">主体会员已到期</text>
+            <text class="warn__t">商家会员已到期</text>
             <text class="warn__d">联盟内发分与发券已暂停，续费后立即恢复。</text>
           </view>
           <button class="pm-btn pm-btn--primary pm-btn--sm" hover-class="press" @tap="goPlan">

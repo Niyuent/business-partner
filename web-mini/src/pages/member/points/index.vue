@@ -67,7 +67,7 @@ function mapRow(row: {
   if (isEarn) {
     kindTag = isSub ? '专属积分' : '通用积分';
     kindClass = isSub ? 'pm-pill--warn' : 'pm-pill--teal';
-    label = isSub ? '附属消费获得' : '主体消费获得';
+    label = isSub ? '本店消费获得' : '联盟内消费获得';
   }
   return {
     id: row.id,

@@ -85,7 +85,7 @@ async function load(silent = false) {
   } catch (e) {
     const msg = friendlyMessage(e, '结算数据暂时读不到');
     // 店员账号没有 settlement:view，直接告诉他换账号，而不是让他反复重试
-    errorText.value = msg.includes('权限') ? `${msg}，结算请用商家主体或附属管理员账号查看` : msg;
+    errorText.value = msg.includes('权限') ? `${msg}，结算请用商家账号查看` : msg;
   } finally {
     loading.value = false;
     uni.stopPullDownRefresh();

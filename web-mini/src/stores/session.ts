@@ -48,6 +48,11 @@ export const useSessionStore = defineStore('session', {
     avatar: '',
     /** 手机号在另一侧也有账号：会员端显示「切到商家端」，商家端显示「切到会员端」 */
     switchable: uni.getStorageSync('mini_switchable') === true,
+    /**
+     * 商家当前选中的联盟。发分 / 发券默认落在这个联盟，可在联盟页切换。
+     * 列表加载时会校验该 id 仍在已加入联盟中，失效自动清空。
+     */
+    currentAllianceId: Number(uni.getStorageSync('mini_current_alliance') || 0),
   }),
   actions: {
     hydrate() {
@@ -62,6 +67,7 @@ export const useSessionStore = defineStore('session', {
       this.profileName = (uni.getStorageSync('mini_profile_name') as string) || '';
       this.avatar = (uni.getStorageSync('mini_avatar') as string) || '';
       this.switchable = uni.getStorageSync('mini_switchable') === true;
+      this.currentAllianceId = Number(uni.getStorageSync('mini_current_alliance') || 0);
     },
     setToken(token: string) {
       this.token = token;
@@ -90,6 +96,13 @@ export const useSessionStore = defineStore('session', {
       if (this.avatar) uni.setStorageSync('mini_avatar', this.avatar);
       else uni.removeStorageSync('mini_avatar');
     },
+    /** 设置商家当前联盟；0 = 不指定，沿用各页面原有逻辑 */
+    setCurrentAlliance(allianceId: number) {
+      const id = Number(allianceId) > 0 ? Number(allianceId) : 0;
+      this.currentAllianceId = id;
+      if (id) uni.setStorageSync('mini_current_alliance', id);
+      else uni.removeStorageSync('mini_current_alliance');
+    },
     clear() {
       this.token = '';
       this.role = '';
@@ -97,12 +110,14 @@ export const useSessionStore = defineStore('session', {
       this.profileName = '';
       this.avatar = '';
       this.switchable = false;
+      this.currentAllianceId = 0;
       uni.removeStorageSync(TOKEN_KEY);
       uni.removeStorageSync(ROLE_KEY);
       uni.removeStorageSync('mini_tabs');
       uni.removeStorageSync('mini_profile_name');
       uni.removeStorageSync('mini_avatar');
       uni.removeStorageSync('mini_switchable');
+      uni.removeStorageSync('mini_current_alliance');
     },
   },
 });
