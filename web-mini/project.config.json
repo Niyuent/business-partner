@@ -1,5 +1,6 @@
 {
   "setting": {
+    "urlCheck": false,
     "es6": true,
     "postcss": true,
     "minified": true,
@@ -13,7 +14,7 @@
     },
     "useCompilerPlugins": false
   },
-  "miniprogramRoot": "dist/build/mp-weixin/",
+  "miniprogramRoot": "dist/dev/mp-weixin/",
   "compileType": "miniprogram",
   "simulatorPluginLibVersion": {},
   "packOptions": {

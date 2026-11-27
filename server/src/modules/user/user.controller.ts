@@ -25,6 +25,13 @@ export class UserController {
     return this.users.list(query, user);
   }
 
+  @Get(':id/masked-info')
+  @Permissions('point:earn', 'user:view')
+  @ApiOperation({ summary: '会员脱敏信息（扫码录单用：昵称 + 打码手机号）' })
+  maskedInfo(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: JwtPayload) {
+    return this.users.maskedInfo(id, user);
+  }
+
   @Get(':id')
   @Permissions('user:view')
   @ApiOperation({ summary: '用户详情（基本信息 + 积分余额 + 券 + 消费 + 核销 + 来源商家）' })

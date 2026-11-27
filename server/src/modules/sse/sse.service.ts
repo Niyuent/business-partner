@@ -25,6 +25,8 @@ export interface SseTarget {
   userId?: number;
   merchantId?: number;
   storeId?: number;
+  /** 仅推送给平台账号 */
+  platform?: boolean;
 }
 
 interface Client {
@@ -131,6 +133,7 @@ export class SseService implements OnModuleDestroy {
 
   private match(identity: SseIdentity, target?: SseTarget) {
     if (!target) return true;
+    if (target.platform) return identity.userType === 'PLATFORM';
     if (target.userId !== undefined && identity.userId !== target.userId) return false;
     if (target.merchantId !== undefined && identity.merchantId !== target.merchantId) return false;
     if (target.storeId !== undefined) {

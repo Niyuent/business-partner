@@ -46,7 +46,7 @@ export class CouponInstanceController {
     @Ip() ip: string,
     @Headers('user-agent') ua: string,
   ) {
-    return this.instances.issue(dto, user, ip, ua);
+    return this.instances.issueWithScope(dto, user, ip, ua);
   }
 
   @Get()

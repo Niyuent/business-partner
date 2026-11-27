@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsIn,
@@ -57,13 +59,40 @@ export class IssueCouponDto {
   quantity?: number;
 
   @ApiPropertyOptional({
-    description: '以哪个商家的身份发放；**仅平台管理员可用**，其余账号传了会被忽略（仍按 JWT）',
+    description:
+      '发券商家身份：平台可任意指定；主体可指定自己或直属附属；附属传了也只能是自己（否则忽略/拒绝）',
   })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @IsPositive()
   merchantId?: number;
+
+  @ApiPropertyOptional({
+    description: '发放范围商家 id 列表（主体可选联盟内商家；附属只能本店）。与 allMerchants 二选一优先 all',
+    type: [Number],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  targetMerchantIds?: number[];
+
+  @ApiPropertyOptional({ description: '是否对联盟全体商家生效范围（仅主体）', default: false })
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  allMerchants?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'USER=指定会员；MERCHANT_VISITORS=所选商家到店会员批量发（默认 USER）',
+    enum: ['USER', 'MERCHANT_VISITORS'],
+  })
+  @IsOptional()
+  @IsIn(['USER', 'MERCHANT_VISITORS'])
+  audience?: 'USER' | 'MERCHANT_VISITORS';
 
   @ApiPropertyOptional({ description: '发放备注（写进审计 after）' })
   @IsOptional()

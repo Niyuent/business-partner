@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { onShow } from '@dcloudio/uni-app';
+import { onLoad } from '@dcloudio/uni-app';
+import { useDeskStore } from '@/stores/desk';
 
-onShow(() => {
-  uni.reLaunch({ url: '/pages/member/profile/index' });
+onLoad(() => {
+  useDeskStore().member = 'profile';
+  uni.reLaunch({ url: '/pages/member/home/index' });
 });
 </script>
-<template><view /></template>
+<template><view class="hold" /></template>
+<style scoped>
+.hold { min-height: 100vh; background: #e7eef8; }
+</style>

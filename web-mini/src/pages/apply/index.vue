@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref } from 'vue';
 import { onLoad, onShareAppMessage } from '@dcloudio/uni-app';
 import NetworkBanner from '@/components/NetworkBanner.vue';
@@ -47,7 +47,7 @@ function copyLink() {
 
     <view class="brand">
       <view class="brand__mark">Z</view>
-      <text class="brand__t">小Z 商盟</text>
+      <text class="brand__t">省几个子儿</text>
     </view>
 
     <view class="card">

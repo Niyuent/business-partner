@@ -1,6 +1,7 @@
 import { http } from '@/utils/request';
 import type { PageResult } from '@/types/api';
 import type {
+  CouponEffectDetailRow,
   CouponOwnerType,
   CouponTemplate,
   CouponTemplateDetail,
@@ -51,6 +52,15 @@ export const couponTemplateApi = {
     return http<{ template: CouponTemplate }>({
       url: `/coupon-templates/${id}/unpublish`,
       method: 'PATCH',
+    });
+  },
+
+  /** 券效果明细：核销用户与实付 */
+  effectDetails(id: number, params: { page?: number; pageSize?: number } = {}) {
+    return http<PageResult<CouponEffectDetailRow>>({
+      url: `/coupon-templates/${id}/effect-details`,
+      method: 'GET',
+      params,
     });
   },
 };

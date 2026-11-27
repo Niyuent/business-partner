@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref, watch } from 'vue';
 import { useSessionStore } from '@/stores/session';
 import { switchRole } from '@/services/auth';
@@ -231,7 +231,7 @@ watch(
           {{ switchingMember ? '切换中…' : '切换到会员端' }}
         </view>
         <view class="pm-btn pm-btn--ghost logout" hover-class="press" @tap="logout">退出登录</view>
-        <view class="foot-hint">小Z 商家端 · 商盟经营系统</view>
+        <view class="foot-hint">省几个子儿 · 商盟经营系统</view>
       </template>
     </view>
   </view>

@@ -1,7 +1,7 @@
 {
-  "name": "小Z随身版",
+  "name": "省几个子儿",
   "appid": "wx7052fab674b8b50f",
-  "description": "小Z经营助手 · 会员码与商家核销小程序",
+  "description": "省几个子儿 · 会员码与商家核销小程序",
   "versionName": "0.1.0",
   "versionCode": "100",
   "transformPx": false,
@@ -25,7 +25,7 @@
     }
   },
   "h5": {
-    "title": "小Z随身版",
+    "title": "省几个子儿",
     "router": {
       "mode": "hash"
     }

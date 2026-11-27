@@ -39,7 +39,15 @@
               ：{{ detail.stores.map((s) => s.name).join('、') }}
             </span>
           </el-descriptions-item>
-          <el-descriptions-item label="每人限领">{{ detail.perUserLimit }} 张</el-descriptions-item>
+          <el-descriptions-item label="每人限领">
+            {{ detail.perUserLimit === 0 ? '不限' : `${detail.perUserLimit} 张` }}
+            <el-tag v-if="detail.applicableScope?.claimLimitMode === 'NEW_CUSTOMER'" size="small" type="warning" class="page__tag">
+              仅新客
+            </el-tag>
+            <el-tag v-if="detail.requireGreaterThanFace" size="small" type="danger" class="page__tag">
+              实付&gt;面值
+            </el-tag>
+          </el-descriptions-item>
           <el-descriptions-item label="副标题">{{ detail.subtitle || '-' }}</el-descriptions-item>
           <el-descriptions-item label="创建时间" :span="2">
             {{ formatDateTime(detail.createdAt) }}
@@ -49,6 +57,31 @@
           </el-descriptions-item>
           <el-descriptions-item label="规则备注" :span="3">{{ detail.rules || '-' }}</el-descriptions-item>
         </el-descriptions>
+
+        <el-row v-if="detail.effectStats" :gutter="16" class="page__stats">
+          <el-col :span="24">
+            <el-card shadow="never">
+              <template #header>
+                <div class="page__effect-head">
+                  <span>券效果看板</span>
+                  <el-button link type="primary" @click="effectVisible = true">查看核销明细</el-button>
+                </div>
+              </template>
+              <el-descriptions :column="4" size="small" border>
+                <el-descriptions-item label="已领/库存">
+                  {{ detail.effectStats.issuedCount }} / {{ detail.effectStats.totalStock }}
+                </el-descriptions-item>
+                <el-descriptions-item label="核销数量">{{ detail.effectStats.redeemedCount }}</el-descriptions-item>
+                <el-descriptions-item label="带动实付">
+                  ¥{{ Number(detail.effectStats.drivenPayAmount).toFixed(2) }}
+                </el-descriptions-item>
+                <el-descriptions-item label="让利总额">
+                  ¥{{ Number(detail.effectStats.discountTotal).toFixed(2) }}
+                </el-descriptions-item>
+              </el-descriptions>
+            </el-card>
+          </el-col>
+        </el-row>
 
         <el-row :gutter="16" class="page__stats">
           <el-col :span="12">
@@ -91,6 +124,14 @@
           </el-button>
           <el-button v-else v-permission="'coupon:publish'" type="warning" @click="onToggle('UNPUBLISHED')">
             下架
+          </el-button>
+          <el-button
+            v-if="detail.status === 'PUBLISHED'"
+            v-permission="'coupon:issue'"
+            type="success"
+            @click="$router.push(`/main/coupons/issue?templateId=${detail.id}`)"
+          >
+            发放给用户
           </el-button>
           <el-button
             v-permission="'coupon:edit'"
@@ -238,6 +279,36 @@
       </template>
     </el-card>
 
+    <el-dialog v-model="effectVisible" title="核销效果明细" width="860px" destroy-on-close @open="loadEffect">
+      <el-table v-loading="effectLoading" :data="effectList" border size="small" max-height="400">
+        <el-table-column prop="redeemedAt" label="核销时间" min-width="160">
+          <template #default="{ row }">{{ formatDateTime(row.redeemedAt) }}</template>
+        </el-table-column>
+        <el-table-column label="用户" min-width="140">
+          <template #default="{ row }">{{ row.userName || '—' }} #{{ row.userId }}</template>
+        </el-table-column>
+        <el-table-column prop="code" label="券码" width="140" />
+        <el-table-column prop="orderNo" label="订单号" min-width="140" />
+        <el-table-column label="实付" width="100" align="right">
+          <template #default="{ row }">
+            {{ row.payAmount != null ? `¥${Number(row.payAmount).toFixed(2)}` : '—' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="让利" width="90" align="right">
+          <template #default="{ row }">¥{{ Number(row.discountAmount).toFixed(2) }}</template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        class="page__pager"
+        background
+        layout="total, prev, pager, next"
+        :total="effectTotal"
+        v-model:current-page="effectPage"
+        :page-size="10"
+        @current-change="loadEffect"
+      />
+    </el-dialog>
+
     <!-- 生成券码弹窗 -->
     <el-dialog v-model="generateVisible" title="预生成券码" width="520px">
       <el-form label-width="110px">
@@ -272,6 +343,7 @@ import type {
   CouponCodeBatch,
   CouponCodeStats,
   CouponCodeStatus,
+  CouponEffectDetailRow,
   CouponOwnerType,
   CouponTemplateDetail,
   CreateCouponTemplatePayload,
@@ -304,6 +376,25 @@ const codeLoading = ref(false);
 const generateVisible = ref(false);
 const generating = ref(false);
 const gen = reactive({ batchNo: '', quantity: 100, remark: '' });
+
+const effectVisible = ref(false);
+const effectLoading = ref(false);
+const effectList = ref<CouponEffectDetailRow[]>([]);
+const effectTotal = ref(0);
+const effectPage = ref(1);
+
+async function loadEffect() {
+  const id = Number(route.params.id);
+  if (!id) return;
+  effectLoading.value = true;
+  try {
+    const res = await couponTemplateApi.effectDetails(id, { page: effectPage.value, pageSize: 10 });
+    effectList.value = res.list;
+    effectTotal.value = res.total;
+  } finally {
+    effectLoading.value = false;
+  }
+}
 
 // S2.4：批次列表 + 券码按批次 / 状态 / 券码筛选
 const batches = ref<CouponCodeBatch[]>([]);
@@ -429,6 +520,14 @@ onMounted(load);
   display: flex;
   align-items: center;
   gap: 12px;
+}
+.page__tag {
+  margin-left: 6px;
+}
+.page__effect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 .page__muted {
   color: #94a3b8;

@@ -50,6 +50,24 @@ export class CouponTemplateController {
     return this.templates.list(query, user);
   }
 
+  @Get(':id/effect-details')
+  @Permissions('coupon:view')
+  @ApiOperation({
+    summary: '券效果明细（核销用户与实付金额）',
+    description: '列出该模板下 SUCCESS 核销记录及关联订单实付，供商家看板下钻。',
+  })
+  effectDetails(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('page') page: string | undefined,
+    @Query('pageSize') pageSize: string | undefined,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.templates.effectDetails(id, user, {
+      page: page ? Number(page) : 1,
+      pageSize: pageSize ? Number(pageSize) : 20,
+    });
+  }
+
   @Get(':id')
   @Permissions('coupon:view')
   @ApiOperation({

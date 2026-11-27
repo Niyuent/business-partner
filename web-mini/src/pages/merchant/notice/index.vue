@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import TabPage from '@/components/TabPage.vue';
+import { onLoad } from '@dcloudio/uni-app';
+import { useDeskStore } from '@/stores/desk';
+
+onLoad(() => {
+  useDeskStore().merchant = 'ai';
+  uni.reLaunch({ url: '/pages/merchant/workbench/index' });
+});
 </script>
+
 <template>
-  <tab-page title="通知" active="notification" hint="商家通知列表，阶段一仅保留页面。" />
+  <view />
 </template>

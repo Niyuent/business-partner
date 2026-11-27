@@ -74,9 +74,82 @@ export class CouponInstanceService {
   // ---------------------------------------------------------------- 发放
 
   /**
+   * 带商家范围的发放入口：
+   * - audience=USER：发给指定会员（可附带联盟商家范围写进审计）
+   * - audience=MERCHANT_VISITORS：按所选商家到店会员批量发（单次最多 100 人）
+   * 附属商家只能发主体券（assertIssuable），且商家范围只能是本店。
+   */
+  async issueWithScope(dto: IssueCouponDto, user: JwtPayload, ip?: string, ua?: string) {
+    const scopeIds = await this.resolveTargetMerchantIds(dto, user);
+    const scopeRemark =
+      scopeIds.length > 0 ? `范围商家:[${scopeIds.join(',')}]` : '';
+    const remark = [dto.remark?.trim(), scopeRemark].filter(Boolean).join(' · ').slice(0, 200) || undefined;
+    const base = { ...dto, remark };
+
+    if ((dto.audience || 'USER') === 'MERCHANT_VISITORS') {
+      if (!scopeIds.length) {
+        throw BizException.badRequest(ReasonCode.RESOURCE_NOT_FOUND, '请先选择发放商家范围');
+      }
+      const visitors = await this.prisma.order.groupBy({
+        by: ['userId'],
+        where: {
+          merchantId: { in: scopeIds },
+          status: 'NORMAL',
+          orderType: 'CONSUME',
+        },
+        _max: { consumeTime: true },
+        orderBy: { _max: { consumeTime: 'desc' } },
+        take: 100,
+      });
+      if (!visitors.length) {
+        throw BizException.notFound(ReasonCode.RESOURCE_NOT_FOUND, '所选商家暂无到店会员可发放');
+      }
+      const results: Array<{ userId: number; quantity: number }> = [];
+      let fail = 0;
+      for (const row of visitors) {
+        try {
+          const one = await this.issue(
+            {
+              ...base,
+              userId: row.userId,
+              phone: undefined,
+              audience: 'USER',
+              allMerchants: false,
+              targetMerchantIds: scopeIds,
+            },
+            user,
+            ip,
+            ua,
+          );
+          results.push({ userId: row.userId, quantity: one.quantity });
+        } catch (error) {
+          fail += 1;
+          this.logger.warn(
+            `批量发券跳过 user#${row.userId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      if (!results.length) {
+        throw BizException.conflict(ReasonCode.STOCK_EXHAUSTED, '批量发放全部失败，请检查库存与券码池');
+      }
+      return {
+        mode: 'MERCHANT_VISITORS' as const,
+        targetMerchantIds: scopeIds,
+        userCount: results.length,
+        failCount: fail,
+        issuedQuantity: results.reduce((sum, row) => sum + row.quantity, 0),
+        results,
+      };
+    }
+
+    const issued = await this.issue(base, user, ip, ua);
+    return { ...issued, targetMerchantIds: scopeIds };
+  }
+
+  /**
    * 发放券实例
    *
-   * 发券方由 JWT 推导（平台可用 dto.merchantId 指定）：
+   * 发券方由 JWT 推导（平台可用 dto.merchantId 指定；主体可指定本店或直属附属）：
    * - 发**自己拥有**的券 → 只校验模板已上架；
    * - 发**别人的主体券**（附属商家的典型场景）→ 走 `checkAuthorization`。
    */
@@ -408,7 +481,78 @@ export class CouponInstanceService {
     if (!user.merchantId) {
       throw BizException.forbidden(ReasonCode.SCOPE_NOT_READY, '当前账号未绑定商家');
     }
-    return user.merchantId;
+    if (!dto.merchantId || dto.merchantId === user.merchantId) {
+      return user.merchantId;
+    }
+    const self = await this.prisma.merchant.findUnique({
+      where: { id: user.merchantId },
+      select: { id: true, type: true },
+    });
+    if (!self) {
+      throw BizException.forbidden(ReasonCode.SCOPE_NOT_READY, '当前账号未绑定商家');
+    }
+    // 附属不能冒充别家发券
+    if (self.type !== MerchantType.MAIN) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '附属商家只能以本店身份发券');
+    }
+    const child = await this.prisma.merchant.findFirst({
+      where: { id: dto.merchantId, parentId: self.id, status: 'APPROVED' },
+      select: { id: true },
+    });
+    if (!child) {
+      throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '只能指定本联盟内的附属商家发券');
+    }
+    return child.id;
+  }
+
+  /** 解析发放范围商家：全体 / 勾选 / 默认本店 */
+  private async resolveTargetMerchantIds(dto: IssueCouponDto, user: JwtPayload): Promise<number[]> {
+    if (!user.merchantId && user.userType !== 'PLATFORM') {
+      throw BizException.forbidden(ReasonCode.SCOPE_NOT_READY, '当前账号未绑定商家');
+    }
+    const selfId = user.merchantId;
+    if (!selfId) {
+      return dto.targetMerchantIds?.length ? [...new Set(dto.targetMerchantIds)] : [];
+    }
+    const self = await this.prisma.merchant.findUnique({
+      where: { id: selfId },
+      select: { id: true, type: true },
+    });
+    if (!self) {
+      throw BizException.forbidden(ReasonCode.SCOPE_NOT_READY, '当前账号未绑定商家');
+    }
+
+    if (self.type !== MerchantType.MAIN) {
+      // 附属：范围只能是本店
+      if (dto.allMerchants) {
+        throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '附属商家不能选择全体联盟发券');
+      }
+      if (dto.targetMerchantIds?.some((id) => id !== self.id)) {
+        throw BizException.forbidden(ReasonCode.FORBIDDEN_SCOPE, '附属商家只能选择本店');
+      }
+      return [self.id];
+    }
+
+    const children = await this.prisma.merchant.findMany({
+      where: { parentId: self.id, status: 'APPROVED' },
+      select: { id: true },
+    });
+    const allowed = new Set<number>([self.id, ...children.map((row) => row.id)]);
+    if (dto.allMerchants) {
+      return [...allowed];
+    }
+    const picked = [...new Set(dto.targetMerchantIds || [])];
+    if (!picked.length) {
+      return [self.id];
+    }
+    const invalid = picked.filter((id) => !allowed.has(id));
+    if (invalid.length) {
+      throw BizException.forbidden(
+        ReasonCode.FORBIDDEN_SCOPE,
+        `商家 ${invalid.join(',')} 不在本联盟范围内`,
+      );
+    }
+    return picked;
   }
 
   private async resolveUser(dto: IssueCouponDto) {

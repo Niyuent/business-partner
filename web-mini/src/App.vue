@@ -2,7 +2,7 @@
 import { onLaunch } from '@dcloudio/uni-app';
 
 onLaunch(() => {
-  console.log('小Z随身版启动');
+  console.log('省几个子儿启动');
 });
 </script>
 

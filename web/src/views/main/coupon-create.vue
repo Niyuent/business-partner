@@ -12,8 +12,8 @@
         type="info"
         show-icon
         :closable="false"
-        title="H1 硬约束：只有主体商家可以创建券模板"
-        description="creatorMerchantId 由后端按登录账号所属主体自动写入，前端不传也不能传；创建后固定为草稿（DRAFT），需要上架后才能被发放。"
+        title="H1：仅主体商家可创建券模板 · 营销规则由商家自主配置"
+        description="平台不再强制「面值 ≤ 门槛」。创建后为草稿（DRAFT），上架后才能发放。高级设置中的领取限制 / 商品范围 / 实付约束会随模板保存，核销端按您的配置执行。"
         class="page__alert"
       />
 

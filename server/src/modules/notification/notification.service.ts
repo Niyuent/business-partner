@@ -26,7 +26,7 @@ export const NOTIFICATION_NEW_EVENT = 'notification:new';
  * 接收侧隔离（receiverType + receiverId 双维度，一律由 JWT 推导）：
  *  - 店员           = (STORE, 本门店)
  *  - 主体 / 附属商家 = (MERCHANT, 本商家) ∪ (STORE, 本商家旗下门店)
- *  - 平台账号        无接收身份 → 列表恒为空
+ *  - 平台账号        = (PLATFORM, *) —— 用于 AI 巡检等系统告警
  * 不在接收身份内的通知一律 404（不泄露存在性）。
  *
  * 已读口径（S5.4-B1）：`notification_reads(notificationId, adminUserId)` —— **按登录账号**记，
@@ -47,6 +47,9 @@ export class NotificationService {
   ) {}
 
   private async receiverWhere(user: JwtPayload): Promise<Prisma.NotificationWhereInput | null> {
+    if (user.userType === 'PLATFORM') {
+      return { receiverType: ReceiverType.PLATFORM };
+    }
     if (user.userType === 'STORE') {
       return user.storeId ? { receiverType: ReceiverType.STORE, receiverId: user.storeId } : null;
     }
@@ -356,13 +359,14 @@ export class NotificationService {
     level?: NotifyLevel;
     bizType?: string;
     bizId?: number;
+    type?: NotificationType;
   }) {
     const result = await this.prisma.$transaction(async (tx) => {
       const row = await tx.notification.create({
         data: {
           receiverType: input.receiverType,
           receiverId: input.receiverId,
-          type: NotificationType.SYSTEM,
+          type: input.type ?? NotificationType.SYSTEM,
           level: input.level ?? NotifyLevel.NORMAL,
           title: input.title,
           content: input.content,
@@ -441,6 +445,13 @@ export class NotificationService {
     if (receiverType === ReceiverType.MERCHANT) {
       for (const row of rows) {
         this.sse.broadcast(NOTIFICATION_NEW_EVENT, payloadOf(row), { merchantId: row.receiverId });
+      }
+      return;
+    }
+
+    if (receiverType === ReceiverType.PLATFORM) {
+      for (const row of rows) {
+        this.sse.broadcast(NOTIFICATION_NEW_EVENT, payloadOf(row), { platform: true });
       }
       return;
     }

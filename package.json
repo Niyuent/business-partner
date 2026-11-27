@@ -16,8 +16,7 @@
     "prisma:seed": "npm run prisma:seed -w server",
     "prisma:studio": "npm run prisma:studio -w server",
     "db:reset": "docker compose exec -T server npm run prisma:seed",
-    "regression": "node scripts/regression.mjs",
-    "e2e:flash": "node scripts/e2e-flash-sale.mjs"
+    "build:mp-weixin": "npm run build:mp-weixin --prefix web-mini"
   },
   "engines": {
     "node": ">=18.18.0"

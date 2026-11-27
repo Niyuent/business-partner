@@ -225,10 +225,17 @@ export class OrderService {
     let points: unknown = null;
     if (dto.amount !== undefined && dto.amount > 0) {
       try {
+        // 多联盟：订单录单送分默认写入该商家首个联盟；无绑定则星链商盟
+        const membership = await this.prisma.merchantAlliance.findFirst({
+          where: { merchantId },
+          orderBy: { allianceId: 'asc' },
+          select: { allianceId: true },
+        });
         points = await this.points.earn(
           {
             userId: dto.userId,
             amount: dto.amount,
+            allianceId: membership?.allianceId ?? 1,
             orderId: order.id,
             merchantId,
             storeId: storeId ?? undefined,

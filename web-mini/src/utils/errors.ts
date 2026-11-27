@@ -45,12 +45,22 @@ export function isDomainListError(error: unknown): boolean {
   return /url not in domain list|不在以下 request 合法域名|合法域名/i.test(msg);
 }
 
-/** 用 reasonCode 给店员看的句子，不把接口原文直接弹出来。 */
+/** 后端已给出可读中文提示时优先采用（如「该手机号尚未注册，请先注册」）。 */
+function preferServerMessage(message: string | undefined): string | '' {
+  const text = String(message || '').trim();
+  if (!text) return '';
+  if (/^请求失败|^网络请求失败|^Internal Server Error|^HttpException/i.test(text)) return '';
+  return text;
+}
+
+/** 用 reasonCode 给店员看的句子；有明确业务文案时不覆盖。 */
 export function friendlyMessage(error: unknown, fallback = '操作没有成功，请稍后再试'): string {
   if (isDomainListError(error)) {
     return '微信拦截了本地接口：请在开发者工具「详情 → 本地设置」勾选「不校验合法域名…」，再点编译';
   }
   if (error instanceof HttpError) {
+    const server = preferServerMessage(error.message);
+    if (server) return server;
     if (error.reasonCode && REASON[error.reasonCode]) return REASON[error.reasonCode];
     if (error.status === 0) return '网络不通，请检查连接后再试';
     if (error.status === 401) return '登录已失效，请重新登录';
@@ -58,4 +68,11 @@ export function friendlyMessage(error: unknown, fallback = '操作没有成功�
     if (error.status === 404) return '没有找到要处理的数据';
   }
   return fallback;
+}
+
+/** 登录场景：判断是否「未注册，需要先开通」。 */
+export function isNeedRegisterError(error: unknown): boolean {
+  if (!(error instanceof HttpError)) return false;
+  const text = `${error.message || ''} ${error.reasonCode || ''}`;
+  return error.status === 404 || /尚未注册|请先注册|RESOURCE_NOT_FOUND/i.test(text);
 }
